@@ -40,6 +40,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { pipeline as streamPipeline } from "node:stream/promises";
 import { runTransferTasks, joinRemotePath, splitRemotePath } from "./sftp-dir.js";
 import { uploadPipeline } from "./sftp-pipeline.js";
+import { readRemoteUploadDigest } from "./sftp-upload-digest.js";
 import { hasInteractiveTerminal, INTERACTIVE_UPLOAD_CHUNK_BYTES, noteTerminalInput, scheduleUploadWrite } from "./ssh-upload-scheduling.js";
 import { saveEditorFile } from "./sftp-editor-save.js";
 import { encryptResourceBackup, decryptResourceBackup } from "./resource-backup-crypto.js";
@@ -4994,7 +4995,12 @@ export default class SshOpsService extends TypertRemoteService {
             scheduleWrite: (write) => scheduleUploadWrite(conn, signal, () => this.sftpDeadline(write()))
           });
           if (await hashTransferStream(createReadStream(task.source), signal) !== task.digest) throw new Error("Source file changed during upload; commit refused");
-          if (await hashTransferStream(sftp.createReadStream(task.partial), signal) !== task.digest) throw new Error("Remote file verification failed; commit refused");
+          const remoteDigest = await readRemoteUploadDigest(conn.client, sftp, task.partial, {
+            signal,
+            timeoutMs: Math.max(1, this.config?.sftpOperationTimeoutMs ?? 30000)
+          });
+          const verifiedDigest = remoteDigest ?? await hashTransferStream(sftp.createReadStream(task.partial), signal);
+          if (verifiedDigest !== task.digest) throw new Error("Remote file verification failed; commit refused");
           if (signal.aborted) throw signal.reason ?? new Error("Upload cancelled");
           if (typeof sftp.ext_openssh_rename === "function") {
             try { await this.sftpCall(prepared, (cb) => sftp.ext_openssh_rename(task.partial, task.target, cb)); }

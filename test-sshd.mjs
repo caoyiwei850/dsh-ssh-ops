@@ -88,8 +88,17 @@ function runShell(stream, args, { onExit, interactive = false } = {}) {
   });
   child.stdout.on("data", (d) => { if (!stream.destroyed) stream.write(d); });
   child.stderr.on("data", (d) => { if (!stream.destroyed) stream.stderr.write(d); });
+  if (!interactive) {
+    // A rejected command may exit before consuming its SSH input.
+    child.stdin.on("error", () => {});
+    stream.on("end", () => child.stdin.end());
+  }
   stream.on("data", (d) => {
     if (!child.stdin.writable) return;
+    if (!interactive) {
+      child.stdin.write(d);
+      return;
+    }
     // The terminal's Enter key is a carriage return (CR). Linux's line
     // discipline (icrnl) turns that CR into a line terminator; Windows cmd.exe
     // is CRLF-oriented and would otherwise ignore a lone CR. Expand CR/LF to

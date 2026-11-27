@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile, rm, readFile, stat } from "node:fs/promises";
 import { Readable } from "node:stream";
+import { EventEmitter } from "node:events";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import SshOpsService from "../src/index.js";
@@ -123,6 +125,63 @@ test("space check and final digest reject unsafe commits", async () => {
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+
+test("agent upload uses the remote SHA-256 and falls back only when unavailable", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "dsh-transfer-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = join(dir, "file");
+  const bytes = Buffer.from("upload verification");
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  await writeFile(source, bytes);
+
+  for (const scenario of [
+    { name: "match", output: digest, reads: 0, ok: true },
+    { name: "mismatch", output: "0".repeat(64), reads: 0, ok: false },
+    { name: "malformed output", output: "unsupported", reads: 1, ok: true },
+    { name: "exec denied", denied: true, reads: 1, ok: true },
+    { name: "timeout waiting for exec", stalled: true, reads: 1, ok: true },
+    { name: "cancel while waiting for digest", cancel: true, reads: 0, ok: false }
+  ]) {
+    await t.test(scenario.name, async () => {
+      const sftp = fakeSftp();
+      const service = setup(sftp);
+      const controller = new AbortController();
+      service.config = { sftpOperationTimeoutMs: scenario.stalled ? 10 : 1000 };
+      const read = sftp.createReadStream;
+      let reads = 0;
+      sftp.createReadStream = (...args) => { reads += 1; return read(...args); };
+      let channelClosed = false;
+      service.resolveConnection().connection.client = {
+        exec(_command, _options, callback) {
+          if (scenario.denied) return callback(new Error("exec is disabled"));
+          if (scenario.stalled) return;
+          const channel = new EventEmitter();
+          channel.stderr = new EventEmitter();
+          channel.close = () => { channelClosed = true; };
+          channel.end = () => {
+            if (scenario.cancel) {
+              controller.abort(new Error("operator cancelled"));
+              return;
+            }
+            channel.emit("data", Buffer.from(scenario.output + "  -\n"));
+            channel.emit("close", 0);
+          };
+          callback(null, channel);
+        }
+      };
+
+      const result = await service.sftpUploadLocalFile({ localPath: source, remotePath: "/dest", signal: controller.signal });
+      assert.equal(result.ok, scenario.ok, result.error?.message ?? scenario.name);
+      assert.equal(reads, scenario.reads);
+      assert.deepEqual(sftp.files.get("/dest"), scenario.ok ? bytes : Buffer.from("original"));
+      if (scenario.name === "mismatch") assert.match(result.error.message, /verification failed/);
+      if (scenario.cancel) {
+        assert.equal(result.error.code, "sftp-upload-cancelled");
+        assert.equal(channelClosed, true);
+      }
+    });
+  }
+});
 
 test("operator cancellation keeps the original destination and allows resume", async () => {
   const dir = await mkdtemp(join(tmpdir(), "dsh-transfer-")); const source = join(dir, "file");
