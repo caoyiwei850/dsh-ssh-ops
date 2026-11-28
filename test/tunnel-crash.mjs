@@ -7,7 +7,9 @@
 import assert from "node:assert/strict";
 import net from "node:net";
 import { readFileSync } from "node:fs";
+import { validateJsonSchemaValue } from "@deepseek-ai/dsh-tools";
 import SshOpsService from "../src/index.js";
+import { registerTunnelTools } from "../src/tools/tunnel.js";
 
 /** Real listeners started across sections; closed in the finally below. */
 const openServers = [];
@@ -222,6 +224,43 @@ async function readExactly(stream, bytes) {
   assert.ok(source.includes("t(`活动连接 ${tunnel.connections}`)"), "connection-count labels still go through the translator");
 }
 
+// ── 7. Agent tunnel tools return valid output after starting a SOCKS5 listener (#61) ──
+{
+  const service = makeService();
+  service.ensureAlive = async () => true;
+  const client = Object.assign(new net.Socket(), {
+    forwardIn(_addr, port, callback) { callback(null, port); }
+  });
+  fakeConn(service, client);
+  const tools = new Map();
+  registerTunnelTools({ tools: { register: (tool) => tools.set(tool.name, tool) } }, service);
+  const start = tools.get("tunnel_start");
+  const list = tools.get("tunnel_list");
+  const endpoint = { remote_host: "127.0.0.1", remote_port: 23456 };
+
+  for (const args of [
+    { kind: "dynamic", bind_port: 0 },
+    { kind: "local", bind_port: 0, ...endpoint },
+    { kind: "remote", bind_port: 23457, ...endpoint, target_port: 23458 }
+  ]) {
+    const value = await start.execute(args);
+    assert.equal(value.kind, args.kind);
+    assert.deepEqual(validateJsonSchemaValue(start.output.schema, value), [], args.kind);
+    if (args.kind === "dynamic") {
+      assert.ok(value.bindPort > 0);
+      assert.equal(Object.hasOwn(value, "remoteHost"), false);
+      assert.equal(Object.hasOwn(value, "remotePort"), false);
+    }
+  }
+
+  const value = await list.execute({});
+  assert.deepEqual(value, JSON.parse(JSON.stringify(value)), "tool output survives a JSON round trip");
+  assert.deepEqual(validateJsonSchemaValue(list.output.schema, value), []);
+  const dynamic = value.tunnels.find((tunnel) => tunnel.kind === "dynamic");
+  assert.equal(dynamic.connections, 0);
+  assert.match(list.output.render({}, value)[0].text, /dynamic\(SOCKS5\): 127\.0\.0\.1:\d+/);
+}
+
 } finally {
   const servers = [...openServers];
   for (const service of services) {
@@ -231,4 +270,4 @@ async function readExactly(stream, bytes) {
   }
   await Promise.all(servers.map((server) => new Promise((resolve) => server.close(() => resolve()))));
 }
-console.log("tunnel crash net: sync throw, RST both ways, late callbacks, teardown, SOCKS5 wrapper, list shadowing: passed");
+console.log("tunnel crash net: sync throw, RST both ways, late callbacks, teardown, SOCKS5 wrapper, list shadowing, tool output schema: passed");
