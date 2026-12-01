@@ -126,6 +126,7 @@ export class SshApi {
     return this.call("languageSave", { language });
   }
 
+  profileMentionList() { return this.call("profileMentionList", {}); }
   profileConnectionStatus() { return this.call("profileConnectionStatus", {}); }
 
   profileList() {

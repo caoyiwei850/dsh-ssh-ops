@@ -19,6 +19,7 @@
  * output buffered while no view was attached.
  */
 import * as React from "react";
+import { createServerMentionSource } from "./server-mention.js";
 import { createSshApi } from "./api.js";
 import { IconTerminal16 } from "./IconTerminal16.jsx";
 import { SshSidebarBody } from "./SshSidebarBody.jsx";
@@ -88,6 +89,8 @@ export async function apply(ctx) {
 
     own(ctx.locale.register(NS, {
       zh: {
+        serverMentionSection: "SSH 服务器", // i18n-ignore: host locale entry
+        missingServerMention: "引用的 SSH 资源已删除，请重新选择。", // i18n-ignore: host locale entry
         settingsSectionLabel: "SSH 资源", // i18n-ignore: host locale entry
         sidebarTabTitle: "SSH 终端", // i18n-ignore: host locale entry
         openSidebarTab: "打开或聚焦 SSH 终端标签", // i18n-ignore: host locale entry
@@ -95,6 +98,8 @@ export async function apply(ctx) {
         guideDescription: "连接服务器，使用终端、远程文件、转发、快捷命令与数据库工具" // i18n-ignore: host locale entry
       },
       en: {
+        serverMentionSection: "SSH servers",
+        missingServerMention: "The referenced SSH resource was deleted. Select another server.",
         settingsSectionLabel: "SSH Resources",
         sidebarTabTitle: "SSH Terminal",
         openSidebarTab: "Open or focus the SSH terminal tab",
@@ -104,6 +109,11 @@ export async function apply(ctx) {
     }));
 
     const hostT = ctx.locale.bind(NS);
+
+    own(ctx.inject(["inputTriggers"], (scope) => {
+      scope.effect(() => scope.inputTriggers.registerSource(createServerMentionSource(api, hostT)),
+        "dsh-ssh-ops: server mentions");
+    }));
 
     // Follow DSH Settings → Language unless an operator pinned the plugin
     // language. Persist actual changes for agent-visible messages.
@@ -268,6 +278,8 @@ const SSH_TAB_SELECTOR = '[data-dsh-ssh-ops-tab="true"]';
  * conversation / trajectory view tabs, never inside Settings → Plugins.
  */
 function findConversationTablist() {
+  const marked = document.querySelector('[role="tablist"][data-conversation-tabs]');
+  if (marked) return marked;
   return [...document.querySelectorAll('[role="tablist"]')].find((tablist) => {
     const text = tablist.textContent?.replace(/\s+/g, " ").trim().toLowerCase() ?? "";
     return (text.includes("对话") && text.includes("轨迹")) // i18n-ignore: sniffs the HOST tab labels

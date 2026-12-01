@@ -226,6 +226,42 @@ console.log("db-ops connection list: account discriminator passed");
   assert.deepEqual(visible({ allowedTools: new Set(["db_list_connections", "db_query"]) }), ["db_list_connections"], "a restricted agent with a visible list entry can still activate on demand");
 }
 
+// The composed registry is read by the root. A lookup from inside the
+// inclusion would re-enter the root and fail on DSH 0.2.3.
+{
+  const listeners = new Map();
+  const direct = new Map();
+  let included;
+  const tools = {
+    register: tool => direct.set(tool.name, tool),
+    include: registry => { included = registry; },
+    get: (name, agent) => agent.allowed?.has(name) === false ? undefined : direct.get(name)
+  };
+  registerDbTools({ tools, on: (event, fn) => listeners.set(event, fn) }, {}, { onDemand: true });
+  const init = agent => listeners.get("agent/created")({ agent });
+  const agent = {};
+  assert.equal(included.getAll().length + direct.size, 15);
+  assert.deepEqual(included.getAll(agent), []);
+  init(agent);
+  assert.deepEqual(included.getAll(agent), []);
+  listeners.get("tools/result")({ agent, name: "db_connect" }, { isError: true });
+  assert.equal(included.get("db_query", agent), undefined);
+  listeners.get("tools/result")({ agent, name: "db_list_connections" }, { isError: false });
+  assert.equal(included.get("db_query", agent).name, "db_query");
+  const other = {};
+  init(other);
+  assert.deepEqual(included.getAll(other), []);
+  other.allowed = new Set(["db_query"]);
+  listeners.get("tools/change")();
+  assert.equal(included.get("db_query", other).name, "db_query");
+  other.allowed.add("db_list_connections");
+  listeners.get("tools/change")();
+  assert.deepEqual(included.getAll(other), []);
+  const restored = { session: { requestHeader: () => ({ tools: [{ name: "db_query" }] }) } };
+  init(restored);
+  assert.equal(included.getAll(restored).length, 13);
+}
+
 // ── every compound db tool output shape passes the DSH agent-output validator ──
 // #23: a strict output schema (additionalProperties: false) silently rejects the
 // whole tool result the moment the service returns an undeclared field. The

@@ -174,9 +174,11 @@ dsh web
 - `autoApplySystemLanguage` 为 `true`（默认值）时跟随 DSH 语言，有变化才保存。`false` 时使用文件中的 `language`。
 - `language`：`"zh"` 或 `"en"`，当 `autoApplySystemLanguage` 为 `false` 时作为固定语言使用；自动跟随开启时忽略该字段。
 - 请在 Harness **停止**时编辑该文件（运行中的实例在加载时可能会改写它），编辑完成后重启 Harness 使更改生效。
+在支持原生引用的 DSH 聊天框输入 `@`，可按资源名、主机或用户名搜索已保存的 SSH 服务器。例如选择「测试机」后输入「查看这台服务器的磁盘使用率」。选择时不会连接；发送时引用已打开的连接，尚未连接的服务器仍受「AI 自动连接」开关控制。
+
 ### Agent 工具
 
-默认注册 41 个 Agent 工具。**设置 → SSH 资源 → 功能开关** 可分别关闭数据库、端口转发和会话日志工具，重启 DSH 后生效。操作当前 SSH 终端时可以省略 `connection_id`。支持按需加载的 DSH 会在 `db_connect` 或 `db_list_connections` 成功后提供数据库操作工具，查询时使用返回的 `db_connection_id`。
+默认注册 41 个 Agent 工具。**设置 → SSH 资源 → 功能开关** 可分别关闭数据库、端口转发和会话日志工具，重启 DSH 后生效。操作当前 SSH 终端时可以省略 `connection_id`。支持按需加载的 DSH 会在 `db_connect` 或 `db_list_connections` 成功后提供数据库操作工具，查询时使用返回的 `db_connection_id`。在 DSH 0.2.3-alpha.3 的 `run_code` 模式下，程序仍可直接调用宿主许可的数据库工具。
 
 #### SSH（7）
 

@@ -28,26 +28,16 @@ import { t } from "../i18n/core.js";
 export const DB_TOOL_TIMEOUT_MS = 1_860_000;
 
 export function registerDbTools(ctx, service, { onDemand = false } = {}) {
-  // Older hosts lack step-time admission. Keep their database tools available.
-  const conditional = onDemand && typeof ctx.tools.resolve === "function"
+  const registryAdmission = onDemand && typeof ctx.tools.include === "function"
+    && typeof ctx.tools.get === "function" && typeof ctx.on === "function";
+  const stepAdmission = onDemand && !registryAdmission && typeof ctx.tools.resolve === "function"
     && typeof ctx.tools.executable === "function" && typeof ctx.tools.get === "function"
     && typeof ctx.on === "function";
+  const conditional = registryAdmission || stepAdmission;
   const activated = new WeakSet();
-  const deferredNames = new Set();
-  const admittedSteps = new WeakMap();
-  const when = (step) => {
-    const cached = admittedSteps.get(step);
-    if (cached !== undefined) return cached;
-    const { agent } = step;
-    // A restricted agent may be allowed to query an existing connection
-    // without permission to list connections. The host still applies its
-    // tool filter before evaluating this condition.
-    const admitted = activated.has(agent)
-      || agent.session?.requestHeader?.()?.tools?.some(({ name }) => deferredNames.has(name)) === true
-      || ctx.tools.get("db_list_connections", agent) === undefined;
-    admittedSteps.set(step, admitted);
-    return admitted;
-  };
+  const deferred = new Map();
+  const previouslyAdmitted = (agent) => activated.has(agent)
+    || agent?.session?.requestHeader?.()?.tools?.some(({ name }) => deferred.has(name)) === true;
 
   if (conditional) {
     ctx.on("tools/result", ({ agent, name }, result) => {
@@ -57,11 +47,19 @@ export function registerDbTools(ctx, service, { onDemand = false } = {}) {
     });
   }
 
+  const admittedSteps = new WeakMap();
+  const when = (step) => {
+    if (!admittedSteps.has(step)) {
+      admittedSteps.set(step, previouslyAdmitted(step.agent) || ctx.tools.get("db_list_connections", step.agent) === undefined);
+    }
+    return admittedSteps.get(step);
+  };
   const registerOperation = (options) => {
     const definition = defineTool(options);
-    if (!conditional) return ctx.tools.register(definition);
-    deferredNames.add(definition.name);
-    return ctx.tools.register(definition, { when });
+    if (conditional) deferred.set(definition.name, definition);
+    if (registryAdmission) return;
+    if (stepAdmission) return ctx.tools.register(definition, { when });
+    return ctx.tools.register(definition);
   };
 
   ctx.tools.register(defineTool({
@@ -633,4 +631,35 @@ export function registerDbTools(ctx, service, { onDemand = false } = {}) {
       return result.value;
     }
   });
+  if (registryAdmission) {
+    // Tool declarations are captured before agent/pre-step. Inspect the root
+    // on lifecycle changes, outside registry reads. Program roots and agents
+    // without the list entry keep the operations permitted by the host.
+    const agents = new Set();
+    const bypass = new WeakSet();
+    const refresh = (agent) => {
+      try {
+        if (ctx.tools.get("db_list_connections", agent)) bypass.delete(agent);
+        else bypass.add(agent);
+      } catch (error) {
+        if (error?.code !== "TOOL_REGISTRY_UNAVAILABLE") throw error;
+      }
+    };
+    const track = ({ agent }) => {
+      agents.add(agent);
+      refresh(agent);
+    };
+    ctx.on("agent/created", track);
+    ctx.on("agent/status", track);
+    ctx.on("agent/disposed", ({ agent }) => { agents.delete(agent); });
+    ctx.on("tools/change", () => {
+      for (const agent of agents) refresh(agent);
+    });
+    const admitted = scope => scope === undefined || bypass.has(scope) || previouslyAdmitted(scope);
+    ctx.tools.include({
+      get: (name, scope) => admitted(scope) ? deferred.get(name) : undefined,
+      getAll: scope => admitted(scope) ? [...deferred.values()] : []
+    });
+  }
+
 }

@@ -169,9 +169,11 @@ dsh web
 - `autoApplySystemLanguage` set to `true` (the default) follows DSH and saves the language when it changes. Set it to `false` to use the stored `language`.
 - `language` — `"zh"` or `"en"`, the pinned language used while `autoApplySystemLanguage` is `false`; ignored while auto-follow is on.
 - Edit the file while the harness is **stopped** (a running instance may rewrite it on load) and restart the harness afterwards to apply the change.
+In hosts with native composer references, type `@` to search saved SSH servers by name, host or username. For example, select “staging” and ask “Check disk usage on this server.” Picking a server does not connect to it. Sending references its open connection when available. Connecting a saved server still requires AI auto-connect to be enabled.
+
 ### Agent tools
 
-The plugin registers 41 agent tools by default. You can disable the database, port forwarding, and session log tool groups separately under **Settings → SSH Resources → Features**. Restart DSH to apply changes. Omit `connection_id` to use the active SSH terminal. DSH hosts that support on-demand loading offer database operations after a successful `db_connect` or `db_list_connections` call. Use the returned `db_connection_id` to query the database.
+The plugin registers 41 agent tools by default. You can disable the database, port forwarding, and session log tool groups separately under **Settings → SSH Resources → Features**. Restart DSH to apply changes. Omit `connection_id` to use the active SSH terminal. DSH hosts that support on-demand loading offer database operations after a successful `db_connect` or `db_list_connections` call. Use the returned `db_connection_id` to query the database. In DSH 0.2.3-alpha.3 `run_code` mode, programs retain direct access to the database tools permitted by the host.
 
 #### SSH (7)
 

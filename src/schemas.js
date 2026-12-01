@@ -228,6 +228,10 @@ const credentialIdSchema = z.string().uuid();
 export const resourceBackupExportRequestSchema = z.object({ password: z.string().min(12).max(1024) });
 export const resourceBackupExportResultSchema = resultSchema(z.object({ archive: z.string() }));
 export const resourceBackupImportRequestSchema = z.object({ password: z.string().min(12).max(1024), archive: z.string().max(64 * 1024 * 1024), skipDuplicates: z.boolean().optional() });
+export const profileMentionListResultSchema = resultSchema(z.object({ profiles: z.array(z.object({
+  profileId: z.string().uuid(), name: z.string(), host: z.string(), port: z.number().int(),
+  username: z.string(), connectionId: z.string().nullable()
+})) }));
 export const profileConnectionStatusResultSchema = resultSchema(z.object({ profileIds: z.array(z.string().uuid()) }));
 const openSshPreviewEntrySchema = z.object({
   name: z.string(), host: z.string(), username: z.string(), port: z.number().int(),

@@ -1,3 +1,4 @@
+import { createServerMentionSource } from "../src/client/server-mention.js";
 // Agent auto-connect (issue #25): the operator's switch that lets the agent
 // connect a *saved* SSH resource by name — ssh_connect_profile — plus the
 // structured no-connection guidance that tells the agent which resources exist
@@ -367,3 +368,35 @@ function connection(id, overrides = {}) {
 }
 
 console.log("agent auto-connect: resolution, guidance, gating and tool contracts passed");
+
+{
+  const id = PROFILES[0].profileId;
+  const service = makeService({ agentAutoConnect: false, connections: [["c1", connection("c1", { ...PROFILES[0], id: "c1" })]] });
+  const { profiles } = (await service.profileMentionList()).value;
+  assert.deepEqual(profiles.find(row => row.profileId === id), { ...PROFILES[0], connectionId: "c1" });
+  service.connections.get("c1").host = "old.example.test";
+  const staleResource = (await service.profileMentionList()).value.profiles.find(row => row.profileId === id);
+  assert.equal(staleResource.connectionId, null);
+  profiles[1].name = profiles[0].name;
+  const source = createServerMentionSource({ profileMentionList: async () => ({ profiles }) }, key => key);
+  const signal = new AbortController().signal;
+  const rows = await source.candidates({}, { query: "dev", signal });
+  assert.equal(rows.length, 2);
+  assert.notEqual(rows[0].value, rows[1].value);
+  assert.deepEqual(await source.candidates({}, { query: "", signal: AbortSignal.abort() }), []);
+  const { insert } = source.onPick({ candidate: rows.find(row => row.value === id) });
+  assert.equal(insert.ref, id);
+  assert.equal(source.codec.clipboardText(id), insert.clipboardText);
+  assert.match(await source.codec.serialize(id, signal), /"connection_id":"c1"/);
+  profiles[0].connectionId = null;
+  profiles[0].name = 'renamed "dev"';
+  const rendered = await source.codec.serialize(id, signal);
+  assert.ok(rendered.includes(JSON.stringify(profiles[0].name)));
+  const resource = "ssh-profile:" + id;
+  assert.ok(rendered.includes(resource));
+  assert.equal(resolveProfileRef(profiles, resource).profileId, id);
+  profiles.shift();
+  profiles[0].name = resource;
+  assert.equal(resolveProfileRef(profiles, resource).ok, false);
+  await assert.rejects(source.codec.serialize(id, signal), /missingServerMention/);
+}

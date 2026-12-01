@@ -29,6 +29,12 @@ export function resolveProfileRef(entries, query) {
   }
   const byId = entries.find((entry) => entry.profileId === text);
   if (byId !== undefined) return { ok: true, profileId: byId.profileId, name: byId.name };
+  const reference = /^ssh-profile:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(text);
+  if (reference) {
+    const selected = entries.find(entry => entry.profileId === reference[1]);
+    return selected ? { ok: true, profileId: selected.profileId, name: selected.name }
+      : { ok: false, code: "no-profile", message: "The referenced SSH resource no longer exists." };
+  }
   const lowered = text.toLowerCase();
   const byName = entries.filter((entry) => entry.name.toLowerCase() === lowered);
   if (byName.length === 1) return { ok: true, profileId: byName[0].profileId, name: byName[0].name };

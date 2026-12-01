@@ -49,6 +49,7 @@ export const DESCRIPTORS = [
   def("openSshImport", S.openSshImportRequestSchema, "OpenSshImportRequest", S.openSshImportResultSchema, "OpenSshImportResult"),
   def("resourceBackupPreview", S.resourceBackupImportRequestSchema, "ResourceBackupImportRequest", S.resourceBackupImportResultSchema, "ResourceBackupImportResult"),
   def("resourceBackupImport", S.resourceBackupImportRequestSchema, "ResourceBackupImportRequest", S.resourceBackupImportResultSchema, "ResourceBackupImportResult"),
+  def("profileMentionList", S.profileListRequestSchema, "SshProfileListRequest", S.profileMentionListResultSchema, "SshProfileMentionListResult"),
   def("profileConnectionStatus", S.profileListRequestSchema, "SshProfileListRequest", S.profileConnectionStatusResultSchema, "ProfileConnectionStatusResult"),
   def("profileSave", S.profileSaveRequestSchema, "SshProfileSaveRequest", S.profileSaveResultSchema, "SshProfileSaveResult"),
   def("profileDelete", S.profileDeleteRequestSchema, "SshProfileDeleteRequest", S.profileDeleteResultSchema, "SshProfileDeleteResult"),

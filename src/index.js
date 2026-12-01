@@ -1901,6 +1901,26 @@ export default class SshOpsService extends TypertRemoteService {
     };
   }
 
+  async profileMentionList() {
+    try {
+      const live = new Map();
+      for (const connection of this.connections.values()) {
+        if (!connection.profileId) continue;
+        const group = live.get(connection.profileId) ?? [];
+        group.push(connection);
+        live.set(connection.profileId, group);
+      }
+      const profiles = [...this.requireProfileTable().entries()].map(([profileId, record]) => {
+        const connection = findReusableProfileConnection(live.get(profileId) ?? [], profileId, { reuseExisting: true, target: record });
+        const { name, host, port, username } = record;
+        return { profileId, name, host, port, username, connectionId: connection?.id ?? null };
+      });
+      return { ok: true, value: { profiles } };
+    } catch (error) {
+      return { ok: false, error: fail("profile-list-failed", error.message) };
+    }
+  }
+
   async profileConnectionStatus() {
     const ids = new Set();
     for (const connection of this.connections.values()) {
@@ -2161,6 +2181,7 @@ export default class SshOpsService extends TypertRemoteService {
       if (record === undefined) return { ok: false, error: fail("no-profile", `SSH resource "${request.profileId}" does not exist`) };
       const reusable = findReusableProfileConnection([...this.connections.values()], request.profileId, {
         reuseExisting: request.reuseExisting,
+        target: record,
         hasProxyJumpOverride: request.proxyJumpProfileIds?.length > 0
       });
       if (reusable) {
