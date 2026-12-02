@@ -23,7 +23,9 @@ assert.match(entry, /slots\.inject\("sidebar\.right\.pane\.tab"/, "stage two: th
 assert.match(entry, /key: SSH_TAB_ID/, "the body registers under the type definition's id");
 assert.match(entry, /kind: SSH_TAB_KIND/, "the type declares its kind");
 assert.doesNotMatch(entry, /patterns:\s*\[/, "a page type opened by openTab declares no address patterns");
-assert.match(entry, /openTab\(SSH_TAB_KIND\)/, "the SSH button opens/focuses the tab by kind");
+assert.match(entry, /kind: SSH_TAB_KIND,\s*multiple: true/, "the guide can open independent SSH tabs");
+assert.match(entry, /press: openSshTab/, "the conversation header reuses the shared SSH opener");
+assert.match(entry, /openTab\(SSH_TAB_KIND\)/, "the opener creates a tab when the current session has none");
 
 // ── settings navigation: resources are not hidden behind Plugins ──
 assert.match(entry, /slots\.inject\("settings\.section"/, "SSH resources register as a first-class Settings section");

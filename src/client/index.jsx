@@ -6,8 +6,8 @@
  *   Files tab. Registration follows the same public two-stage path every tab
  *   type uses — the type into `ctx.sidebarRightTabs`, the body into the keyed
  *   `sidebar.right.pane.tab` seat under the type's `id`. The session-header
- *   SSH button opens or focuses that tab (repeated clicks focus, never
- *   duplicate). Width, split, fullscreen and collapse are the Sidebar's; no
+ *   SSH button opens or focuses a tab. The Sidebar guide opens a new tab.
+ *   Width, split, fullscreen and collapse are the Sidebar's; no
  *   floating panel, no chat-column margin, no own resize. The legacy floating
  *   drawer for pre-Sidebar DSH has been removed: a host without the Sidebar
  *   services shows no terminal UI (agent tools keep working), so the
@@ -94,7 +94,7 @@ export async function apply(ctx) {
         settingsSectionLabel: "SSH 资源", // i18n-ignore: host locale entry
         sidebarTabTitle: "SSH 终端", // i18n-ignore: host locale entry
         openSidebarTab: "打开或聚焦 SSH 终端标签", // i18n-ignore: host locale entry
-        guideTitle: "SSH 终端", // i18n-ignore: host locale entry
+        guideTitle: "新建 SSH 终端", // i18n-ignore: host locale entry
         guideDescription: "连接服务器，使用终端、远程文件、转发、快捷命令与数据库工具" // i18n-ignore: host locale entry
       },
       en: {
@@ -103,7 +103,7 @@ export async function apply(ctx) {
         settingsSectionLabel: "SSH Resources",
         sidebarTabTitle: "SSH Terminal",
         openSidebarTab: "Open or focus the SSH terminal tab",
-        guideTitle: "SSH Terminal",
+        guideTitle: "New SSH Terminal",
         guideDescription: "Connect to servers with a terminal, remote files, tunnels, snippets, and database tools"
       }
     }));
@@ -195,24 +195,36 @@ function applySidebarRegistrations(ctx, { api, hostT }) {
     return dispose;
   };
   try {
-    // Surfaces that do not own a pane (the resources page) ask for the
-    // terminal through the shared store; that means focusing the Sidebar
-    // tab. Cleared on release so a disposed registration cannot keep calling
-    // into a host whose Sidebar is gone.
-    sshUiSetSurfaceOpener(() => {
+    // The guide creates pages through the host. The header and connection
+    // notifications reveal an existing SSH page in this session first.
+    const openSshTab = () => {
+      const sidebar = ctx.sidebarRight;
       try {
-        ctx.sidebarRight.openTab(SSH_TAB_KIND);
+        const active = sidebar.active?.();
+        const sessionId = sidebar.mounted?.getSnapshot();
+        const tabId = active?.kind === SSH_TAB_KIND ? active.id
+          : sessionId === undefined ? undefined
+            : sidebar.openTabs?.getSnapshot().find(tab => tab.sessionId === sessionId && tab.kind === SSH_TAB_KIND)?.tabId;
+        if (tabId !== undefined && typeof sidebar.focus === "function") {
+          sidebar.focus(tabId);
+          if (!sidebar.isExpanded()) sidebar.toggleExpanded?.();
+          return;
+        }
+        sidebar.openTab(SSH_TAB_KIND);
       } catch (error) {
-        console.warn("[dsh-ssh-ops] openTab failed:", error?.message ?? error);
+        console.warn("[dsh-ssh-ops] open SSH tab failed:", error?.message ?? error);
       }
-    });
+    };
+    sshUiSetSurfaceOpener(openSshTab);
     own(() => sshUiSetSurfaceOpener(null));
     own(ctx.sidebarRightTabs.register({
       id: SSH_TAB_ID,
       kind: SSH_TAB_KIND,
+      multiple: true,
       priority: "extension",
       title: () => hostT("sidebarTabTitle"),
       guide: [{
+        id: "new",
         order: 20,
         title: () => hostT("guideTitle"),
         description: () => hostT("guideDescription"),
@@ -240,13 +252,7 @@ function applySidebarRegistrations(ctx, { api, hostT }) {
         },
         function SshSidebarTabAction() {
           return React.createElement(SshTabButtonHost, {
-            press: () => {
-              try {
-                ctx.sidebarRight.openTab(SSH_TAB_KIND);
-              } catch (error) {
-                console.warn("[dsh-ssh-ops] openTab failed:", error?.message ?? error);
-              }
-            },
+            press: openSshTab,
             isActive: () => {
               try {
                 if (!ctx.sidebarRight.isExpanded()) return false;
