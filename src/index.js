@@ -40,7 +40,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { pipeline as streamPipeline } from "node:stream/promises";
 import { runTransferTasks, joinRemotePath, splitRemotePath } from "./sftp-dir.js";
 import { uploadPipeline } from "./sftp-pipeline.js";
-import { readRemoteUploadDigest } from "./sftp-upload-digest.js";
+import { readRemoteDigest } from "./sftp-remote-digest.js";
 import { hasInteractiveTerminal, INTERACTIVE_UPLOAD_CHUNK_BYTES, noteTerminalInput, scheduleUploadWrite } from "./ssh-upload-scheduling.js";
 import { saveEditorFile } from "./sftp-editor-save.js";
 import { encryptResourceBackup, decryptResourceBackup } from "./resource-backup-crypto.js";
@@ -133,6 +133,7 @@ const STREAM_HEARTBEAT_MS = 15000;
 // /api/remote.mux). Raw bytes on the wire — no base64 envelope, and no
 // whole-file buffering on either side of the ssh2 SFTP streams.
 const STREAM_ROUTE_PREFIX = "/ssh-ops/stream";
+const DOWNLOAD_REMOTE_HASH_TIMEOUT_MS = 5 * 60_000;
 const STREAM_HIGH_WATER_MARK = 256 * 1024;
 // Zombie-upload bound: a paused request cannot observe the client's FIN while
 // unread body bytes precede it (Node reports request close only after the body
@@ -175,6 +176,7 @@ const profileRecordSchema = z.object({
   // before this feature existed still load (treated as the accept-new default).
   hostKeyMode: z.string().optional(),
   agentForward: z.boolean().optional(),
+  downloadRemoteHash: z.boolean().optional(),
   // Optional shared credential and jump chain.  Both are optional so the
   // domain can read every pre-0.3.3 resource without migration.
   credentialId: z.string().uuid().nullable().optional(),
@@ -1886,6 +1888,7 @@ export default class SshOpsService extends TypertRemoteService {
       authKind: record.authKind,
       hostKeyMode: record.hostKeyMode ?? DEFAULT_HOST_KEY_MODE,
       agentForward: record.agentForward === true,
+      ...(record.downloadRemoteHash === true ? { downloadRemoteHash: true } : {}),
       credentialId: shared ? record.credentialId : null,
       credentialName: shared?.name ?? null,
       proxyJump: record.proxyJump ?? [],
@@ -2114,6 +2117,11 @@ export default class SshOpsService extends TypertRemoteService {
         createdAt: previous?.createdAt ?? now,
         updatedAt: now
       };
+      const sameEndpoint = previous?.host === record.host && previous.port === record.port && previous.username === record.username;
+      if (request.downloadRemoteHash ?? (sameEndpoint && previous.downloadRemoteHash === true)) {
+        record.downloadRemoteHash = true;
+      }
+
       await table.put(profileId, record);
       // Remember this username as the new-server default (issue #36 feedback):
       // no manual knob — the next empty form simply starts where the last save
@@ -4249,12 +4257,24 @@ export default class SshOpsService extends TypertRemoteService {
       const verificationId = url.searchParams.get("verificationId") ?? "";
       const verifications = this.downloadVerifications ??= new Map();
       const tracked = /^[a-f0-9-]{36}$/.test(verificationId) && verifications.size < 128 && !verifications.has(verificationId);
-      const progress = { connectionId, bytes: 0, total: attrs.size };
+      const progress = { connectionId, bytes: 0, total: 0 };
       if (tracked) verifications.set(verificationId, progress);
       const onClose = () => controller.abort(new Error("Download cancelled"));
       res.once("close", onClose);
       try {
-        digest = await hashTransferStream(prepared.sftp.createReadStream(remotePath, { highWaterMark: STREAM_HIGH_WATER_MARK }), controller.signal, undefined, (bytes) => { progress.bytes = bytes; });
+        const { connection, sftp } = prepared;
+        const profile = connection?.profileId && this.profileTable?.get(connection.profileId);
+        if (profile?.downloadRemoteHash && (attrs.mode & 0o170000) === 0o100000
+          && findReusableProfileConnection([connection], connection.profileId, { reuseExisting: true, target: profile })) {
+          digest = await readRemoteDigest(connection.client, sftp, remotePath, {
+            signal: controller.signal, timeoutMs: DOWNLOAD_REMOTE_HASH_TIMEOUT_MS, canonicalize: true
+          });
+        }
+        if (digest == null) {
+          controller.signal.throwIfAborted();
+          progress.total = attrs.size;
+          digest = await hashTransferStream(sftp.createReadStream(remotePath, { highWaterMark: STREAM_HIGH_WATER_MARK }), controller.signal, undefined, (bytes) => { progress.bytes = bytes; });
+        }
       } catch (error) {
         if (!res.destroyed) this.streamJson(res, 502, "sftp-hash-failed", error.message);
         return;
@@ -5016,7 +5036,7 @@ export default class SshOpsService extends TypertRemoteService {
             scheduleWrite: (write) => scheduleUploadWrite(conn, signal, () => this.sftpDeadline(write()))
           });
           if (await hashTransferStream(createReadStream(task.source), signal) !== task.digest) throw new Error("Source file changed during upload; commit refused");
-          const remoteDigest = await readRemoteUploadDigest(conn.client, sftp, task.partial, {
+          const remoteDigest = await readRemoteDigest(conn.client, sftp, task.partial, {
             signal,
             timeoutMs: Math.max(1, this.config?.sftpOperationTimeoutMs ?? 30000)
           });

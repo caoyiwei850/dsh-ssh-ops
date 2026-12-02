@@ -58,6 +58,7 @@ function emptyForm(defaultUsername) {
     authKind: "password",
     hostKeyMode: "accept-new",
     agentForward: false,
+    downloadRemoteHash: false,
     groupId: "",
     credentialId: "",
     defaultProjectPath: "",
@@ -84,6 +85,7 @@ function profileToForm(profile) {
     authKind: profile.authKind,
     hostKeyMode: profile.hostKeyMode ?? "accept-new",
     agentForward: profile.agentForward === true,
+    downloadRemoteHash: profile.downloadRemoteHash === true,
     groupId: profile.groupId ?? "",
     credentialId: profile.credentialId ?? "",
     defaultProjectPath: profile.defaultProjectPath ?? "",
@@ -148,7 +150,14 @@ function ResourceEditor({ initial, groups, profiles, sharedCredentials = [], cre
   // 基本 — an editor that jumps tabs based on what is configured feels random
   // (operator ruling on the earlier auto-advance behavior).
   const [formTab, setFormTab] = useState("basic");
-  const set = (key) => (event) => setForm((current) => ({ ...current, [key]: event.target.type === "checkbox" ? event.target.checked : event.target.value }));
+  const set = (key) => (event) => {
+    const { type, checked, value } = event.target;
+    setForm((current) => ({
+      ...current,
+      ...(["host", "port", "username"].includes(key) && value !== current[key] ? { downloadRemoteHash: false } : {}),
+      [key]: type === "checkbox" ? checked : value
+    }));
+  };
   const addJump = () => setForm((current) => ({ ...current, proxyJump: [...current.proxyJump, { profileId: "" }] }));
   const updateJump = (index, key, value) => setForm((current) => ({ ...current, proxyJump: current.proxyJump.map((hop, i) => i === index ? { ...hop, [key]: value } : hop) }));
   const removeJump = (index) => setForm((current) => ({ ...current, proxyJump: current.proxyJump.filter((_, i) => i !== index) }));
@@ -203,6 +212,7 @@ function ResourceEditor({ initial, groups, profiles, sharedCredentials = [], cre
         authKind: form.authKind,
         hostKeyMode: form.hostKeyMode,
         agentForward: form.agentForward === true,
+        downloadRemoteHash: form.downloadRemoteHash,
         groupId: form.groupId || null,
         credentialId: form.credentialId || null,
         defaultProjectPath: form.defaultProjectPath.trim() || null,
@@ -347,6 +357,9 @@ function ResourceEditor({ initial, groups, profiles, sharedCredentials = [], cre
             </Field>
             <Field label={t("SSH Agent 转发")} hint={t("连接后可从这台服务器的终端用本机密钥继续登录更深层的机器")}>
               <Check label={t("转发本机 ssh-agent（需本机已运行）")} checked={form.agentForward} onChange={set("agentForward")} />
+            </Field>
+            <Field label={t("下载校验")} hint={t("仅在 SSH 命令与 SFTP 使用同一文件系统且相同路径指向同一文件时开启。")}>
+              <Check label={t("在服务器上计算 SHA-256，避免重复传输")} checked={form.downloadRemoteHash} onChange={set("downloadRemoteHash")} />
             </Field>
             <Field label={t("执行策略")} hint={t("覆盖全局 AI 命令拦截档位；生产机保持「跟随全局设置」即可")}>
               <select value={form.execPolicy} onChange={set("execPolicy")} style={styles.input}>

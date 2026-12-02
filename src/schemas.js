@@ -283,7 +283,8 @@ const profileMetadataSchema = z.object({
   // SSH agent forwarding (resolved false for records saved before this
   // field existed): forward the local ssh-agent so a terminal on this server
   // can authenticate onward with the local keys.
-  agentForward: z.boolean().default(false)
+  agentForward: z.boolean().default(false),
+  downloadRemoteHash: z.boolean().optional()
 });
 
 export const profileSaveRequestSchema = profileMetadataSchema.extend({

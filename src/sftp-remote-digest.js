@@ -3,7 +3,7 @@ import { shellQuote } from "./safety.js";
 const MAX_DIGEST_OUTPUT_BYTES = 256;
 
 /** Read a SHA-256 digest through SSH, or return null when remote hashing is unavailable. */
-export function readRemoteUploadDigest(client, sftp, path, { signal, timeoutMs }) {
+export function readRemoteDigest(client, sftp, path, { signal, timeoutMs, canonicalize = false }) {
   signal.throwIfAborted();
   if (typeof client?.exec !== "function") return Promise.resolve(null);
 
@@ -39,7 +39,8 @@ export function readRemoteUploadDigest(client, sftp, path, { signal, timeoutMs }
       // The login shell gets a fixed command. Only POSIX sh sees the quoted
       // path, and hashing via stdin gives a filename-independent output line.
       const input = shellQuote(absolutePath);
-      const script = `if command -v sha256sum >/dev/null 2>&1; then
+      const script = `[ -f ${input} ] || exit 1
+if command -v sha256sum >/dev/null 2>&1; then
   exec sha256sum < ${input}
 else
   exec shasum -a 256 < ${input}
@@ -80,7 +81,7 @@ fi
     };
 
     try {
-      if (path.startsWith("/")) start(path);
+      if (!canonicalize && path.startsWith("/")) start(path);
       else if (typeof sftp.realpath === "function") {
         // SFTP's starting directory can differ from the exec shell's cwd.
         sftp.realpath(path, (error, absolutePath) => {

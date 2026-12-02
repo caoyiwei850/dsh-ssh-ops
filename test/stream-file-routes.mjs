@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { PassThrough, Writable } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
 import SshOpsService from "../src/index.js";
 
 function response() {
@@ -95,6 +96,101 @@ console.log("stream routes: archive namespace guard passed");
   await pending;
   assert.equal(upstream.destroyed, true, "cancelling during hashing destroys the SFTP reader");
   assert.equal(poll("c1").status, 404, "progress is removed when cancelled");
+}
+
+// Count SFTP opens across initial verification, resume and fallback.
+{
+  const payload = Buffer.from("download payload");
+  const digest = createHash("sha256").update(payload).digest("hex");
+  const profile = { host: "server.test", port: 22, username: "test", downloadRemoteHash: true };
+  const service = Object.create(SshOpsService.prototype);
+  service.profileTable = new Map([["p1", profile]]);
+  service.ctx = { logger: { warn() {} } };
+  let mode = "success";
+  let execCalls = 0;
+  let closes = 0;
+  let opens = [];
+  const client = {
+    exec(command, options, cb) {
+      execCalls++;
+      assert.equal(command, "sh -s");
+      assert.equal(options.pty, false);
+      const channel = new PassThrough();
+      channel.stderr = new PassThrough();
+      channel.close = () => { closes++; channel.destroy(); };
+      channel.end = script => {
+        assert.match(script, /sha256sum < '\/canonical\/large'/);
+        if (mode === "hang") return;
+        if (mode === "success") channel.emit("data", Buffer.from(digest + "  -\n"));
+        channel.emit("close", mode === "success" ? 0 : 127);
+      };
+      cb(null, channel);
+    }
+  };
+  const connection = { profileId: "p1", host: profile.host, port: 22, username: profile.username, client };
+  const sftp = {
+    stat(_path, cb) { cb(null, { size: payload.length, mode: 0o100600 }); },
+    realpath(path, cb) { assert.equal(path, "/large"); cb(null, "/canonical/large"); },
+    createReadStream(path, { start = 0 }) {
+      opens.push([path, start]);
+      const reader = Readable.from([payload.subarray(start)]);
+      queueMicrotask(() => reader.emit("open"));
+      return reader;
+    }
+  };
+  service.streamPrepareSftp = async () => ({ connection, sftp });
+  const request = async (extra = "", abort = false) => {
+    opens = [];
+    const chunks = [];
+    const res = new Writable({ write(chunk, _encoding, cb) { chunks.push(chunk); cb(); } });
+    res.writeHead = (status, headers) => { res.status = status; res.headers = headers; };
+    const closed = new Promise(resolve => res.once("close", resolve));
+    const running = service.streamDownloadFile({}, res, new URL("http://localhost/?path=%2Flarge&verify=sha256" + extra), "c1");
+    if (abort) {
+      await new Promise(resolve => setImmediate(resolve));
+      res.destroy();
+    }
+    await running;
+    await closed;
+    return { res, bytes: Buffer.concat(chunks) };
+  };
+
+  const full = await request();
+  assert.equal(execCalls, 1);
+  assert.equal(full.res.headers["x-content-sha256"], digest);
+  assert.deepEqual(full.bytes, payload);
+  assert.deepEqual(opens, [["/large", 0]], "remote SHA-256 avoids the full SFTP verification read");
+
+  const resumed = await request("&offset=4&expectedSha256=" + digest);
+  assert.deepEqual(resumed.bytes, payload.subarray(4));
+  assert.deepEqual(opens, [["/large", 4]]);
+  const changed = await request("&offset=4&expectedSha256=" + "0".repeat(64));
+  assert.equal(changed.res.status, 409);
+  assert.deepEqual(opens, []);
+
+  mode = "failure";
+  const fallback = await request();
+  assert.equal(fallback.res.headers["x-content-sha256"], digest);
+  assert.deepEqual(fallback.bytes, payload);
+  assert.deepEqual(opens, [["/large", 0], ["/large", 0]]);
+  assert.equal(execCalls, 4);
+
+  profile.downloadRemoteHash = false;
+  assert.deepEqual((await request()).bytes, payload);
+  assert.equal(execCalls, 4, "saved resources require explicit opt-in");
+  assert.equal(opens.length, 2);
+
+  profile.downloadRemoteHash = true;
+  connection.host = "old-server.test";
+  assert.deepEqual((await request()).bytes, payload);
+  assert.equal(execCalls, 4, "the opt-in does not apply to a stale connection");
+
+  connection.host = profile.host;
+  mode = "hang";
+  await request("", true);
+  assert.equal(execCalls, 5);
+  assert.equal(closes, 1, "HTTP cancellation closes remote hashing");
+  assert.deepEqual(opens, [], "cancelling remote hashing must not trigger a fallback read");
 }
 
 // A browser upload must never truncate or delete an existing destination when

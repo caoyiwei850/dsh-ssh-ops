@@ -795,7 +795,7 @@ export function SshFiles({ api, connectionId, onCd, initialPath = "/" }) {
           {task.status === "running" && !task.verifying && !task.resuming && task.kind === "download" && task.speed > 0 && <span>{formatSize(task.sent)}{task.total != null ? ` / ${formatSize(task.total)}` : ""} · {formatSize(task.speed)}/s{task.total != null && task.sent < task.total ? ` · ${t("剩余约")} ${Math.ceil((task.total - task.sent) / task.speed)}s` : ""}</span>}
           {task.status === "running" && (task.verifying || task.resuming
             ? <><progress aria-label={t("正在计算远端校验值…")} value={task.verification?.total > 0 ? Math.min(task.verification.bytes, task.verification.total) : undefined} max={task.verification?.total || 1} />
-              {task.verification && <span>{formatSize(task.verification.bytes)} / {formatSize(task.verification.total)}</span>}</>
+              {task.verification?.total > 0 && <span>{formatSize(task.verification.bytes)} / {formatSize(task.verification.total)}</span>}</>
             : task.total != null && <progress value={task.sent} max={Math.max(task.total, 1)} />)}
           {task.status === "running" && task.cancellable && <button style={filesStyles.btnTiny} onClick={() => controllers.current.get(task.id)?.abort()}>{t("取消")}</button>}
         </div>)}

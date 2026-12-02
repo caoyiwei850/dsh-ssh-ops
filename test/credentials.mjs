@@ -177,6 +177,20 @@ function fakeTable(entries = []) {
   assert.equal(again.value.deleted, false);
 }
 
+// Remote hashing belongs to the explicitly trusted saved SSH endpoint.
+{
+  const service = makeService();
+  service.profileTable = fakeTable();
+  const target = { name: "server", host: "host", username: "ops", authKind: "password" };
+  const created = await service.profileSave({ ...target, downloadRemoteHash: true });
+  assert.equal(created.value.profile.downloadRemoteHash, true);
+  const profileId = created.value.profile.profileId;
+  const renamed = await service.profileSave({ ...target, profileId, name: "renamed" });
+  assert.equal(renamed.value.profile.downloadRemoteHash, true);
+  const moved = await service.profileSave({ ...target, profileId, host: "new-host" });
+  assert.equal(moved.value.profile.downloadRemoteHash, undefined);
+}
+
 // ── profilePublic: configured flags reflect the store, not the panel ──
 {
   const service = makeService();

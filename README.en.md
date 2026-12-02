@@ -171,6 +171,8 @@ dsh web
 - Edit the file while the harness is **stopped** (a running instance may rewrite it on load) and restart the harness afterwards to apply the change.
 In hosts with native composer references, type `@` to search saved SSH servers by name, host or username. For example, select “staging” and ask “Check disk usage on this server.” Picking a server does not connect to it. Sending references its open connection when available. Connecting a saved server still requires AI auto-connect to be enabled.
 
+To avoid transferring a large file twice, enable remote SHA-256 under **Settings → SSH Resources → Edit Server → Advanced Options → Download Verification**. Enable this only when SSH commands and SFTP for the account see the same files at the same paths. The server returns a digest and the file travels over SFTP once. If remote hashing is unavailable, verification falls back to SFTP.
+
 ### Agent tools
 
 The plugin registers 41 agent tools by default. You can disable the database, port forwarding, and session log tool groups separately under **Settings → SSH Resources → Features**. Restart DSH to apply changes. Omit `connection_id` to use the active SSH terminal. DSH hosts that support on-demand loading offer database operations after a successful `db_connect` or `db_list_connections` call. Use the returned `db_connection_id` to query the database. In DSH 0.2.3-alpha.3 `run_code` mode, programs retain direct access to the database tools permitted by the host.
