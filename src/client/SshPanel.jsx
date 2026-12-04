@@ -1428,9 +1428,18 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
                     // bindAgent is idempotent for the already-bound pane.
                     onMouseDown={() => bindAgent(conn.connectionId)}
                   >
-                    {sessionId ? (
+                    {sessionId && isActive ? (
+                      // Only the pane on screen owns a terminal. A hidden pane
+                      // used to keep its own XtermView mounted, so a cold start
+                      // with N open servers built N xterm instances and pulled
+                      // N buffered histories at once — over a tunnelled link
+                      // that is megabytes queued ahead of every other UI
+                      // message, and the page stops answering until it drains.
+                      // Unmounting is exactly what a tab switch already does:
+                      // the pool keeps the scrollback, the host keeps the
+                      // session, and the stream replays the gap on re-attach.
                       <XtermView api={api} sessionId={sessionId} connectionId={conn.connectionId} />
-                    ) : (
+                    ) : sessionId ? null : (
                       <div style={panelStyles.emptyState}>
                         {t("会话已关闭")}
                         {isActive && (

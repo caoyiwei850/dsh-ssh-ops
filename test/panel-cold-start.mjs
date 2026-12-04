@@ -1,0 +1,125 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { createRequire } from "node:module";
+import { build } from "esbuild";
+import { JSDOM } from "jsdom";
+import React, { act } from "react";
+
+// Cold start with several servers open: only the pane on screen may attach a
+// terminal. Every hidden pane used to keep its own XtermView mounted, so a page
+// reload built N terminals and asked the host for N buffered histories at once
+// — megabytes queued ahead of every other UI message on the shared WebSocket,
+// which is the freeze reported over a tunnelled link.
+test("a cold start attaches only the visible pane's terminal", async () => {
+  const dir = mkdtempSync(join(process.cwd(), "node_modules", ".panel-cold-start-"));
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/", pretendToBeVisual: true });
+  const previous = {
+    window: globalThis.window,
+    document: globalThis.document,
+    navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator"),
+    matchMedia: globalThis.matchMedia
+  };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  // The xterm addons are UMD bundles that assign themselves onto `self`.
+  globalThis.self = dom.window;
+  Object.defineProperty(globalThis, "navigator", { value: dom.window.navigator, configurable: true });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  // xterm's theme watcher subscribes to this; jsdom has no matchMedia.
+  const media = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+  dom.window.matchMedia = media;
+  globalThis.matchMedia = media;
+  // The terminal view fits itself from a ResizeObserver and the first paint's
+  // rAF; jsdom has neither on the Node global.
+  const animationFrame = (cb) => setTimeout(() => cb(Date.now()), 16);
+  globalThis.requestAnimationFrame = animationFrame;
+  globalThis.cancelAnimationFrame = (handle) => clearTimeout(handle);
+  class StubResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  globalThis.ResizeObserver = StubResizeObserver;
+  dom.window.ResizeObserver = StubResizeObserver;
+  // jsdom ships no canvas backend and xterm needs one to measure glyphs.
+  const context = new Proxy({}, {
+    get(target, prop) {
+      if (prop === "measureText") return (text) => ({ width: String(text).length * 8, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 3 });
+      if (prop === "getImageData") return (x, y, w, h) => ({ data: new Uint8ClampedArray(Math.max(1, w * h * 4)) });
+      if (prop === "createLinearGradient") return () => ({ addColorStop() {} });
+      if (prop in target) return target[prop];
+      return () => {};
+    },
+    set(target, prop, value) { target[prop] = value; return true; }
+  });
+  dom.window.HTMLCanvasElement.prototype.getContext = () => context;
+
+  let root;
+  try {
+    const output = join(dir, "panel.cjs");
+    await build({
+      entryPoints: ["src/client/SshPanel.jsx"],
+      outfile: output,
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      external: ["react"],
+      logLevel: "silent"
+    });
+    const { SshPanel } = createRequire(import.meta.url)(output);
+    const { createRoot } = await import("react-dom/client");
+
+    const connections = [
+      { connectionId: "c1", name: "one", host: "h1", port: 22, username: "root", connected: true, sessions: ["s1"] },
+      { connectionId: "c2", name: "two", host: "h2", port: 22, username: "root", connected: true, sessions: ["s2"] },
+      { connectionId: "c3", name: "three", host: "h3", port: 22, username: "root", connected: true, sessions: ["s3"] }
+    ];
+    // Streams that stay open and silent: the assertion is about how many
+    // sessions were asked for, not about output.
+    const attached = [];
+    const api = {
+      list: async () => ({ connections }),
+      profileList: async () => ({ profiles: [] }),
+      groupList: async () => ({ groups: [] }),
+      batchTaskList: async () => ({ tasks: [] }),
+      agentSettingsGet: async () => ({ features: null }),
+      languageGet: async () => ({ language: "zh", autoApplySystemLanguage: true }),
+      languageSave: async () => ({}),
+      streamTerminal: async (sessionId) => { attached.push(sessionId); return null; },
+      read: () => new Promise(() => {}),
+      resize: async () => ({}),
+      execPolicyGet: async () => ({ policy: null }),
+      selectConnection: async () => ({})
+    };
+
+    await act(async () => {
+      root = createRoot(document.getElementById("root"));
+      root.render(React.createElement(SshPanel, { api, credentials: undefined }));
+    });
+    // refreshConnections() resolves on a microtask; adoption follows it.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+
+    assert.equal(attached.length, 1, `exactly one session may be streamed on a cold start, got ${attached.join(",")}`);
+    assert.deepEqual(attached, ["s1"], "the first pane's active server is the one that attaches");
+    assert.equal(document.querySelectorAll(".xterm").length, 1, "only one terminal is built");
+
+    // Switching server tabs moves the terminal, it does not stack a second one.
+    const secondTab = [...document.querySelectorAll("button")].find((button) => button.textContent === "two");
+    assert.ok(secondTab, "the second server's tab is rendered");
+    await act(async () => { secondTab.click(); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+
+    assert.equal(attached.length, 2, "the newly selected server attaches on demand");
+    assert.deepEqual(attached, ["s1", "s2"]);
+    assert.equal(document.querySelectorAll(".xterm").length, 1, "the previous pane's terminal is unmounted, not duplicated");
+  } finally {
+    if (root) await act(async () => root.unmount());
+    dom.window.close();
+    rmSync(dir, { recursive: true, force: true });
+    delete globalThis.window; delete globalThis.document;
+    delete globalThis.IS_REACT_ACT_ENVIRONMENT; delete globalThis.matchMedia; delete globalThis.self;
+    if (previous.navigator) Object.defineProperty(globalThis, "navigator", previous.navigator);
+  }
+});
