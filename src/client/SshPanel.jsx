@@ -1141,12 +1141,20 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
   const active = paneConnections.find((c) => c.connectionId === resolvedActiveConnectionId);
   const [conversationTarget, setConversationTarget] = useState(null);
   const [pinBusy, setPinBusy] = useState(false);
+  const [pinMenuOpen, setPinMenuOpen] = useState(false);
+  const pinButton = useRef(null);
   const pinRevision = useRef(0);
   const displayedConversation = useRef(conversationId);
   displayedConversation.current = conversationId;
   const pinnedId = conversationTarget?.conversationId === conversationId ? conversationTarget?.connectionId : undefined;
   const agentTargetId = pinnedId ?? ui.activeConnectionId;
   const pinnedConnection = ui.connections.find((conn) => conn.connectionId === pinnedId && conn.connected !== false);
+  const canChangePin = pinnedId !== undefined && active && pinnedId !== active.connectionId;
+  const pinAction = canChangePin ? t("管理对话固定目标")
+    : pinnedId === undefined ? t("将当前服务器固定到对话") : t("取消固定目标");
+  const pinStatus = pinnedId === undefined ? ""
+    : pinnedConnection ? t(`此对话的 Agent 目标：${pinnedConnection.name || pinnedConnection.host}`)
+      : t("此对话固定的 SSH 目标已离线。请在 SSH 终端重新选择。");
 
   useEffect(() => {
     if (typeof conversationId !== "string" || !conversationId) return;
@@ -1170,6 +1178,7 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
   }, [api, conversationId]);
 
   const setPinnedTarget = async (connectionId) => {
+    setPinMenuOpen(false);
     pinRevision.current++;
     setPinBusy(true);
     try {
@@ -1360,68 +1369,105 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
 
   return (
     <div style={panelStyles.workspace}>
-      <div style={panelStyles.serverTabs}>
-        {paneConnections.map((conn) => {
-          const isActive = conn.connectionId === resolvedActiveConnectionId;
-          const isAgentTarget = conn.connectionId === agentTargetId;
-          return (
-            <div key={conn.connectionId} style={{ ...panelStyles.serverTab, ...(isActive ? panelStyles.serverTabActive : {}), ...(isAgentTarget ? panelStyles.serverTabAgent : {}) }}>
-              <button
-                type="button"
-                style={panelStyles.serverTabLabel}
-                onClick={() => {
-                  selectInView(viewId, conn.connectionId);
-                  bindAgent(conn.connectionId);
-                }}
-                title={`${conn.username}@${conn.host}:${conn.port}${isAgentTarget ? t("（Agent 正在使用此连接）") : ""}`}
-              >
-                {conn.name || `${conn.username}@${conn.host}`}
-              </button>
-              {isAgentTarget && (
-                <span
-                  style={panelStyles.agentBadge}
-                  data-dsh-ssh-ops-agent-target="true"
-                  role="img"
-                  title={t("Agent 的 ssh_exec / sftp_* / tunnel_* 默认作用于此连接；点击其他栏可切换")}
-                  aria-label={t("Agent 正在使用此连接")}
+      <div style={panelStyles.serverTabsWrap}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setPinMenuOpen(false);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && pinMenuOpen) {
+            event.stopPropagation();
+            setPinMenuOpen(false);
+            pinButton.current?.focus();
+          }
+        }}
+      >
+        <div style={panelStyles.serverTabs}>
+          {paneConnections.map((conn) => {
+            const isActive = conn.connectionId === resolvedActiveConnectionId;
+            const isAgentTarget = conn.connectionId === agentTargetId;
+            return (
+              <div key={conn.connectionId} style={{ ...panelStyles.serverTab, ...(isActive ? panelStyles.serverTabActive : {}), ...(isAgentTarget ? panelStyles.serverTabAgent : {}) }}>
+                <button
+                  type="button"
+                  style={panelStyles.serverTabLabel}
+                  onClick={() => {
+                    selectInView(viewId, conn.connectionId);
+                    bindAgent(conn.connectionId);
+                  }}
+                  title={`${conn.username}@${conn.host}:${conn.port}${isAgentTarget ? t("（Agent 正在使用此连接）") : ""}`}
                 >
-                  <IconRobot16 size={15} />
-                </span>
-              )}
-              <button
-                type="button"
-                style={panelStyles.serverTabClose}
-                onClick={() => closePaneTab(conn.connectionId)}
-                title={t("关闭此栏标签（两栏都关闭后断开服务器）")}
-                aria-label={t(`关闭此栏的 ${conn.name || conn.host} 标签`)}
+                  {conn.name || `${conn.username}@${conn.host}`}
+                </button>
+                {isAgentTarget && (
+                  <span
+                    style={panelStyles.agentBadge}
+                    data-dsh-ssh-ops-agent-target="true"
+                    role="img"
+                    title={pinStatus || t("Agent 的 ssh_exec / sftp_* / tunnel_* 默认作用于此连接；点击其他栏可切换")}
+                    aria-label={t("Agent 正在使用此连接")}
+                  >
+                    <IconRobot16 size={15} />
+                  </span>
+                )}
+                <button
+                  type="button"
+                  style={panelStyles.serverTabClose}
+                  onClick={() => closePaneTab(conn.connectionId)}
+                  title={t("关闭此栏标签（两栏都关闭后断开服务器）")}
+                  aria-label={t(`关闭此栏的 ${conn.name || conn.host} 标签`)}
+                >
+                  ×
+                </button>
+              </div>
+            );
+          })}
+          {paneConnections.length === 0 && <span style={panelStyles.connEmpty}>{t("还没有连接。")}</span>}
+          <button
+            type="button"
+            className="dsh-ssh-ops-add-btn"
+            style={paneConnections.length === 0 ? panelStyles.serverTabAddLabeled : panelStyles.serverTabAdd}
+            onClick={() => setDialogOpen(true)}
+            title={t("连接服务器")}
+            aria-label={t("连接新服务器")}
+          >
+            {paneConnections.length === 0 ? t("＋ 连接服务器") : t("＋")}
+          </button>
+          <div style={panelStyles.serverTabActions}>
+            {typeof conversationId === "string" && conversationId && (
+              <button ref={pinButton} type="button" style={{
+                ...panelStyles.serverTabIcon,
+                ...(pinnedId !== undefined && { color: pinnedConnection ? "var(--dsw-alias-brand, #2d6cdf)" : "#c76a16" })
+              }}
+                title={pinStatus ? `${pinStatus} · ${pinAction}` : pinAction}
+                aria-label={pinAction}
+                aria-pressed={pinnedId !== undefined}
+                aria-expanded={canChangePin ? pinMenuOpen : undefined}
+                disabled={pinBusy || (!active && pinnedId === undefined)}
+                onClick={() => {
+                  if (canChangePin) setPinMenuOpen(!pinMenuOpen);
+                  else void setPinnedTarget(pinnedId === undefined ? active.connectionId : null);
+                }}
               >
-                ×
+                <svg width="16" height="16" viewBox="0 0 24 24" fill={pinnedId === undefined ? "none" : "currentColor"} stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m16 3 5 5-2 1-4 4v4l-1 1-3.5-3.5L4 21l6.5-6.5L7 11l1-1h4l4-4z" />
+                </svg>
               </button>
-            </div>
-          );
-        })}
-        {paneConnections.length === 0 && <span style={panelStyles.connEmpty}>{t("还没有连接。")}</span>}
-        <button
-          type="button"
-          className="dsh-ssh-ops-add-btn"
-          style={paneConnections.length === 0 ? panelStyles.serverTabAddLabeled : panelStyles.serverTabAdd}
-          onClick={() => setDialogOpen(true)}
-          title={t("连接服务器")}
-          aria-label={t("连接新服务器")}
-        >
-          {paneConnections.length === 0 ? t("＋ 连接服务器") : t("＋")}
-        </button>
-        <TerminalAppearanceButton style={{ ...panelStyles.btnSmall, marginLeft: "auto", marginBottom: 4, flexShrink: 0,
-          display: "inline-flex", alignItems: "center", justifyContent: "center", color: "var(--dsh-ssh-ops-muted, #8b93a1)" }} />
+            )}
+            <TerminalAppearanceButton style={panelStyles.serverTabIcon} />
+          </div>
+          <span role="status" style={panelStyles.visuallyHidden}>{pinStatus}</span>
+        </div>
+        {canChangePin && pinMenuOpen && <div style={panelStyles.pinMenu}>
+          <button type="button" style={panelStyles.pinMenuItem} onClick={() => {
+            pinButton.current?.focus();
+            void setPinnedTarget(active.connectionId);
+          }}>{t("将当前服务器固定到对话")}</button>
+          <button type="button" style={panelStyles.pinMenuItem} onClick={() => {
+            pinButton.current?.focus();
+            void setPinnedTarget(null);
+          }}>{t("取消固定目标")}</button>
+        </div>}
       </div>
-
-      {typeof conversationId === "string" && conversationId && <div style={panelStyles.tabs}>
-        {pinnedId !== undefined && <span role="status">
-          {pinnedConnection ? t(`此对话的 Agent 目标：${pinnedConnection.name || pinnedConnection.host}`) : t("此对话固定的 SSH 目标已离线。请在 SSH 终端重新选择。")}
-        </span>}
-        {active && pinnedId !== active.connectionId && <button type="button" style={panelStyles.btnSmall} disabled={pinBusy} onClick={() => setPinnedTarget(active.connectionId)}>{t("将当前服务器固定到对话")}</button>}
-        {pinnedId !== undefined && <button type="button" style={panelStyles.btnSmall} disabled={pinBusy} onClick={() => setPinnedTarget(null)}>{t("取消固定目标")}</button>}
-      </div>}
 
       {ui.error && <div style={panelStyles.error}>{ui.error}</div>}
 
@@ -1802,6 +1848,16 @@ const panelStyles = {
     fontSize: 12,
     cursor: "pointer"
   },
+  serverTabsWrap: { position: "relative", flex: "none" },
+  pinMenu: {
+    position: "absolute", right: 38, top: "100%", zIndex: 4, display: "grid", padding: 4,
+    border: "1px solid var(--dsh-ssh-ops-border, #3a414b)", borderRadius: 6,
+    background: "var(--dsh-ssh-ops-surface, #161b21)", boxShadow: "0 6px 16px rgba(0,0,0,.18)"
+  },
+  pinMenuItem: {
+    border: "none", borderRadius: 4, background: "transparent", cursor: "pointer",
+    padding: "6px 8px", fontSize: 12, textAlign: "left", color: "var(--dsh-ssh-ops-text, #d7dbe2)"
+  },
   serverTabs: {
     display: "flex",
     gap: 2,
@@ -1813,6 +1869,16 @@ const panelStyles = {
     maxHeight: 120,
     overflowY: "auto"
   },
+  serverTabActions: {
+    display: "flex", alignItems: "center", gap: 4, marginLeft: "auto", marginBottom: 4, flex: "none"
+  },
+  serverTabIcon: {
+    display: "inline-flex", alignItems: "center", justifyContent: "center",
+    padding: 0, width: 26, height: 26, flex: "none", borderRadius: 6, cursor: "pointer",
+    border: "1px solid var(--dsh-ssh-ops-border, #3a414b)", background: "transparent",
+    color: "var(--dsh-ssh-ops-muted, #8b93a1)"
+  },
+  visuallyHidden: { position: "absolute", width: 1, height: 1, padding: 0, overflow: "hidden", clipPath: "inset(50%)", whiteSpace: "nowrap" },
   serverTab: {
     display: "flex",
     alignItems: "center",

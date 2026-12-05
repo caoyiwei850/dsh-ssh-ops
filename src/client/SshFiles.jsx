@@ -64,8 +64,19 @@ export function SshFiles({ api, connectionId, serverLabel, onCd, initialPath = "
   const center = transferCenter(api);
   const tasks = React.useSyncExternalStore(center.subscribe, center.snapshot);
   const [transferOpen, setTransferOpen] = useState(false);
+  const transferMenu = React.useRef(null);
+  const uploadFilesInput = React.useRef(null);
+  const uploadDirectoryInput = React.useRef(null);
   const [direction, setDirection] = useState("all");
   const [agentActionId, setAgentActionId] = useState(null);
+  useEffect(() => {
+    const dismiss = (event) => {
+      const menu = transferMenu.current;
+      if (menu?.open && !menu.contains(event.target)) menu.open = false;
+    };
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, []);
   const [agentTasks, setAgentTasks] = useState([]);
   const [persistDownloads, setPersistDownloads] = useState(false);
   const [checkpoints, setCheckpoints] = useState([]);
@@ -560,13 +571,6 @@ export function SshFiles({ api, connectionId, serverLabel, onCd, initialPath = "
     }
   };
 
-  const inputRef = (el) => {
-    if (el) {
-      el.placeholder = t("选择要上传的文本文件…");
-      el.style.display = "none";
-    }
-  };
-
   if (transferMode === "scp") {
     return (
       <div style={filesStyles.root}>
@@ -701,7 +705,45 @@ export function SshFiles({ api, connectionId, serverLabel, onCd, initialPath = "
   const visibleEntries = entries === null ? null : filterEntries(entries, filter);
   const changes = editing && previewChanges ? changedLineRegions(editing.original, editing.text) : null;
 
-  const transferButton = <button type="button" style={filesStyles.btn} aria-expanded={transferOpen} onClick={() => setTransferOpen(!transferOpen)}>{t("传输任务")}</button>;
+  const closeTransferMenu = () => {
+    const menu = transferMenu.current;
+    if (menu?.open) {
+      menu.open = false;
+      menu.querySelector("summary")?.focus();
+    }
+  };
+  const chooseUpload = (input) => {
+    closeTransferMenu();
+    input.current?.click();
+  };
+  const uploadSelection = (event) => {
+    const files = [...event.target.files];
+    event.target.value = "";
+    if (files.length > 0) void upload(files);
+  };
+  const transferControl = (
+    <details ref={transferMenu}
+      onBlur={(event) => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && event.currentTarget.open) {
+          event.stopPropagation();
+          closeTransferMenu();
+        }
+      }}
+    >
+      <summary style={{ ...filesStyles.btn, whiteSpace: "nowrap" }}>{t("传输")}</summary>
+      <div style={filesStyles.transferMenu}>
+        {connectionId && <>
+          <button type="button" style={filesStyles.transferMenuItem} onClick={() => chooseUpload(uploadFilesInput)}>{t("上传文件")}</button>
+          <button type="button" style={filesStyles.transferMenuItem} onClick={() => chooseUpload(uploadDirectoryInput)}>{t("上传目录")}</button>
+        </>}
+        <button type="button" style={filesStyles.transferMenuItem} aria-expanded={transferOpen} onClick={() => {
+          closeTransferMenu();
+          setTransferOpen(!transferOpen);
+        }}>{t("传输任务")}</button>
+      </div>
+    </details>
+  );
   const transferTasksView = transferOpen && (
     <section aria-label={t("传输任务")} style={{ ...filesStyles.scpCard, maxHeight: 260, overflowY: "auto" }}>
         <div style={filesStyles.inlineForm}>
@@ -753,7 +795,7 @@ export function SshFiles({ api, connectionId, serverLabel, onCd, initialPath = "
   );
 
   if (!connectionId) return <div style={filesStyles.root}>
-    <div style={filesStyles.toolbar}>{transferButton}</div>
+    <div style={filesStyles.toolbar}>{transferControl}</div>
     {error && <div role="alert" style={filesStyles.error}>{error}</div>}
     {transferTasksView}
     <div style={filesStyles.empty}>{t("请连接服务器")}</div>
@@ -783,29 +825,9 @@ export function SshFiles({ api, connectionId, serverLabel, onCd, initialPath = "
           aria-label={favorites.includes(cwd) ? t("取消收藏当前目录") : t("收藏当前目录")}
         >{favorites.includes(cwd) ? "★" : "☆"}</button>
         <button onClick={() => setCreating(!creating)} style={filesStyles.btn} title={t("新建目录")}>{t("＋")}</button>
-        <label style={filesStyles.btn} title={t("上传文件（可多选）")}>{t("上传")}<input
-            ref={inputRef}
-            type="file"
-            multiple
-            style={{ display: "none" }}
-            onChange={(e) => {
-              const files = e.target.files;
-              if (files && files.length > 0) upload([...files]);
-              e.target.value = "";
-            }}
-          />
-        </label>
-        <label style={filesStyles.btn} title={t("上传目录并合并已有目录")}>{t("上传目录")}<input
-          type="file"
-          webkitdirectory=""
-          style={{ display: "none" }}
-          onChange={(event) => {
-            const files = [...event.target.files];
-            event.target.value = "";
-            void upload(files);
-          }}
-        /></label>
-        {transferButton}
+        <input ref={uploadFilesInput} type="file" multiple hidden onChange={uploadSelection} />
+        <input ref={uploadDirectoryInput} type="file" webkitdirectory="" hidden onChange={uploadSelection} />
+        {transferControl}
         <button onClick={() => setSearchOpen(!searchOpen)} style={filesStyles.btn} title={t("递归搜索文件名")}>{t("搜索")}</button>
         <button onClick={() => load(cwd)} disabled={busy} style={filesStyles.btn} title={t("刷新")}>↻</button>
       </div>
@@ -993,8 +1015,18 @@ const filesStyles = {
   diffColumns: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, overflow: "auto", flex: 1, minHeight: 0 },
   diffText: { whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 12 },
   root: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, gap: 6 },
-  toolbar: { display: "flex", alignItems: "center", gap: 6, flex: "none" },
-  path: { flex: 1, fontSize: 12, color: "var(--dsw-alias-label-secondary, #9aa3af)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", direction: "rtl", textAlign: "left" },
+  toolbar: { position: "relative", display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6, flex: "none" },
+  transferMenu: {
+    position: "absolute", right: 0, top: "100%", zIndex: 3, display: "grid", gap: 2,
+    minWidth: 110, padding: 4, borderRadius: 6,
+    border: "1px solid var(--dsw-alias-border-l4, #3a414b)",
+    background: "var(--dsh-ssh-ops-surface, #161b21)", boxShadow: "0 6px 16px rgba(0,0,0,.18)"
+  },
+  transferMenuItem: {
+    border: "none", borderRadius: 4, background: "transparent", color: "var(--dsw-alias-label-primary, #d7dbe2)",
+    padding: "6px 8px", fontSize: 12, textAlign: "left", cursor: "pointer", whiteSpace: "nowrap"
+  },
+  path: { flex: 1, minWidth: 24, fontSize: 12, color: "var(--dsw-alias-label-secondary, #9aa3af)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", direction: "rtl", textAlign: "left" },
   btn: {
     background: "var(--dsw-alias-bg-layer-1, transparent)", border: "1px solid var(--dsw-alias-border-l4, #3a414b)", color: "var(--dsw-alias-label-primary, #d7dbe2)",
     borderRadius: 6, padding: "3px 8px", fontSize: 12, cursor: "pointer", flex: "none"
@@ -1037,7 +1069,7 @@ const filesStyles = {
   rowName: { flex: 1, fontSize: 13, color: "var(--dsw-alias-label-primary, #d7dbe2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   empty: { margin: "auto", fontSize: 12, color: "var(--dsw-alias-label-secondary, #8b93a1)" },
   filterInput: {
-    width: 110, flex: "none", background: "var(--dsw-alias-bg-layer-1, #101418)", border: "1px solid var(--dsw-alias-border-l4, #2a303a)",
+    width: 110, minWidth: 70, flex: "0 1 auto", background: "var(--dsw-alias-bg-layer-1, #101418)", border: "1px solid var(--dsw-alias-border-l4, #2a303a)",
     borderRadius: 6, color: "var(--dsw-alias-label-primary, #d7dbe2)", padding: "3px 8px", fontSize: 12, outline: "none"
   },
   favorites: { display: "flex", flexWrap: "wrap", gap: 4, flex: "none" },

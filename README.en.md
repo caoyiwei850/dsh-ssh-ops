@@ -175,9 +175,9 @@ To avoid transferring a large file twice, enable remote SHA-256 under **Settings
 
 ### Conversation targets, connection diagnostics, and transfers
 
-- Select a server in the SSH terminal and choose **Pin current server to conversation**. The pin survives a page reload and host restart. If the connection goes offline, SSH tools ask you to pick a target again.
+- Select a server in the SSH terminal and click the pin beside the terminal appearance button. Click the highlighted pin again to unpin. With a different server selected, the pin opens a menu to change or clear the target. The pin survives a page reload and host restart. If the connection goes offline, SSH tools ask you to pick a target again.
 - Select **Test connection** on a server card in **Settings → SSH Resources**. The report shows connection stages, timings, and error codes. The probe uses a temporary connection and leaves first-seen host keys unsaved.
-- Open **Files → Transfer tasks** to view browser uploads and downloads, agent uploads, and saved download checkpoints. Resume agent uploads after connecting to the original server. Downloads across restarts require a compatible browser and the persistent download option.
+- Open **Files → Transfer → Transfer tasks** to view browser uploads and downloads, agent uploads, and saved download checkpoints. Resume agent uploads after connecting to the original server. Downloads across restarts require a compatible browser and the persistent download option.
 
 ### Agent tools
 

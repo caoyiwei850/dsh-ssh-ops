@@ -173,6 +173,21 @@ console.log("sftp files ui: editor policy, favorites store, filter and JSX wirin
       root.render(React.createElement(SshFiles, { api, connectionId: "test" }));
     });
     const input = document.querySelector("input[webkitdirectory]");
+    const transfer = [...document.querySelectorAll("summary")].find((item) => item.textContent === "传输");
+    const menu = transfer.parentElement;
+    assert.equal(menu.open, false);
+    await act(async () => transfer.click());
+    assert.equal(menu.open, true);
+    const actions = [...menu.querySelectorAll("button")];
+    assert.deepEqual(actions.map((item) => item.textContent), ["上传文件", "上传目录", "传输任务"]);
+    let directoryPickerOpened = false;
+    input.addEventListener("click", (event) => {
+      event.preventDefault();
+      directoryPickerOpened = true;
+    });
+    await act(async () => actions[1].click());
+    assert.equal(directoryPickerOpened, true);
+    assert.equal(menu.open, false);
     Object.defineProperty(input, "files", { value: ["a.txt", "b.txt", "new.txt"].map((name) => ({
       name, size: 1, webkitRelativePath: `docs/${name}`
     })) });

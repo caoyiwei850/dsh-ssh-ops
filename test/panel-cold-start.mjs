@@ -131,11 +131,16 @@ test("a cold start attaches only the visible pane's terminal", async () => {
     assert.equal(attached.length, 2, "the newly selected server attaches on demand");
     assert.deepEqual(attached, ["s1", "s2"]);
     assert.equal(document.querySelectorAll(".xterm").length, 1, "the previous pane's terminal is unmounted, not duplicated");
-    const button = (name) => [...document.querySelectorAll("button")].find((item) => item.textContent === name);
+    const button = (name) => [...document.querySelectorAll("button")].find((item) => item.textContent === name || item.getAttribute("aria-label") === name);
+    assert.equal(button("将当前服务器固定到对话").nextElementSibling, button("终端外观"), "pin sits beside the palette");
     await act(async () => button("将当前服务器固定到对话").click());
     assert.deepEqual(pins, [{ connectionId: "c2", conversationId: "chat-a" }]);
+    assert.equal(button("取消固定目标").getAttribute("aria-pressed"), "true");
     await act(async () => button("one").click());
     assert.match(document.body.textContent, /此对话的 Agent 目标：two/);
+    await act(async () => button("管理对话固定目标").click());
+    await act(async () => button("将当前服务器固定到对话").click());
+    assert.deepEqual(pins.at(-1), { connectionId: "c1", conversationId: "chat-a" }, "changing the pin does not clear it first");
     await act(async () => button("取消固定目标").click());
     assert.deepEqual(pins.at(-1), { connectionId: null, conversationId: "chat-a" });
     connections = [];
@@ -144,7 +149,12 @@ test("a cold start attaches only the visible pane's terminal", async () => {
     });
     assert.equal(button("文件").disabled, false, "the transfer center is reachable without a connection");
     await act(async () => button("文件").click());
+    const summary = [...document.querySelectorAll("summary")].find((item) => item.textContent === "传输");
+    await act(async () => summary.click());
+    assert.equal(summary.parentElement.open, true);
+    assert.equal(button("上传文件"), undefined, "offline transfer menu only exposes tasks");
     await act(async () => button("传输任务").click());
+    assert.equal(summary.parentElement.open, false);
     assert.match(document.querySelector('section[aria-label="传输任务"]').textContent, /暂无传输任务/);
   } finally {
     if (root) await act(async () => root.unmount());
