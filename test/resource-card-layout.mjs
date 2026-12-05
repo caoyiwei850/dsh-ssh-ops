@@ -27,6 +27,8 @@ globalThis.document = window.document;
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: window.navigator });
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 let root;
+let copied;
+Object.defineProperty(navigator, "clipboard", { value: { writeText: async (value) => { copied = value; } } });
 try {
   const bundle = join(temp, "resources.cjs");
   await build({ entryPoints: ["src/client/SshResources.jsx"], outfile: bundle, bundle: true, platform: "node", format: "cjs", external: ["react"], logLevel: "silent" });
@@ -35,6 +37,10 @@ try {
   const api = {
     profileList: async () => ({ profiles: [{ profileId: "demo", name: "Test server", groupId: "demo", host: "server.example", port: 22, username: "ops" }] }),
     groupList: async () => ({ groups: [{ groupId: "demo", name: "Test group", profileCount: 1 }] }),
+    profileDiagnose: async (profileId) => {
+      assert.equal(profileId, "demo");
+      return { stages: [{ stage: "authentication", status: "failed", elapsedMs: 12, code: "connect-failed" }] };
+    },
     listKnownHosts: async () => ({ hosts: [{ host: "temporary.example", port: 22, firstSeenAt: 0 }] }),
     credentialList: async () => ({ credentials: [{ credentialId: "cred", name: "Test credential", authKind: "key" }] }),
     agentSettingsGet: async () => ({ features: {}, agentAutoConnect: false })
@@ -48,6 +54,12 @@ try {
   assert.ok(document.querySelector('input[type="search"]'));
   assert.ok(button("新增服务器"));
   assert.match(text(), /Test group|temporary\.example/);
+  await act(async () => document.querySelector(".dsh-ssh-ops-group-heading").click());
+  await act(async () => button("测试连接").click());
+  await act(async () => button("复制诊断结果").click());
+  assert.match(copied, /身份认证 · 失败 · \+12 ms · connect-failed/);
+  assert.doesNotMatch(copied, /server\.example|Test server/);
+  await act(async () => button("关闭").click());
   for (const [tab, visible] of [["共享 SSH 凭据", "Test credential"], ["AI 命令执行策略", "AI 自动连接"], ["功能开关", "会话日志工具"]]) {
     await act(async () => button(tab).click());
     assert.ok(text().includes(visible));

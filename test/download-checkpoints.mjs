@@ -55,6 +55,7 @@ test("interrupted download survives reopening and verifies before committing", a
     const saved = await listDownloadCheckpoints("test-server");
     assert.equal(saved[0].offset, 2);
     assert.equal((await listDownloadCheckpoints("other-server")).length, 0);
+    assert.equal((await listDownloadCheckpoints(undefined, { all: true }))[0].identity, "test-server");
     const prefix = await checkpointFile(checkpoint.id);
     const resumed = new Response(Uint8Array.from([3, 4]), { headers: { "content-length": "2", "x-file-size": "4", "x-download-offset": "2", "x-content-sha256": digest } });
     await withDownloadLock(checkpoint.id, () => streamDownload(resumed, checkpointDestination(checkpoint.id, target, undefined, digest), undefined, undefined, undefined, prefix));

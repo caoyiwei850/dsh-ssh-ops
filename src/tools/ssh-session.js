@@ -3,7 +3,7 @@
  * write, disconnect. All of them drive the same connections/sessions the
  * right-side panel shows; `service` is the SshOpsService instance.
  */
-import { defineTool } from "@deepseek-ai/dsh-tools";
+import { defineConversationTool, toolConversationId } from "./conversation.js";
 import { assessShellCommand, CATEGORY_DELETE_FILES } from "../safety.js";
 import { parseSimpleDeleteCommand } from "../trash.js";
 import { t } from "../i18n/core.js";
@@ -54,7 +54,7 @@ export function registerSshSessionTools(ctx, service) {
     if (execution?.name !== "ssh_exec") return typeof next === "function" ? next() : undefined;
     return (async () => {
       const command = typeof execution.arguments?.command === "string" ? execution.arguments.command : "";
-      const selected = service.resolveConnection(execution.arguments?.connection_id);
+      const selected = service.resolveConnection(execution.arguments?.connection_id, toolConversationId(execution));
       if (!selected.ok) return typeof next === "function" ? next() : undefined; // no target: let the tool report the honest error
       const policy = service.resolveExecPolicy(selected.connectionId);
       const decision = assessShellCommand(command, policy);
@@ -80,7 +80,7 @@ export function registerSshSessionTools(ctx, service) {
     })();
   });
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "ssh_shell_integration",
     description: "Enable shell integration (OSC 133 markers) in an open SSH terminal's bash/zsh shell. Afterwards ssh_terminal_context reports the shell's current directory, the last command's exit code and whether it sits at a prompt — far more reliable than guessing from output text. Requires an idle, single interactive shell; the session must be one from ssh_terminal_sessions.",
     parameters: { session_id: { type: "string", required: true, description: "Session id from ssh_terminal_sessions." } },
@@ -97,7 +97,7 @@ export function registerSshSessionTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "ssh_terminal_sessions",
     description: "List user-operated SSH terminals, with metadata and history cursors only.",
     parameters: {},
@@ -108,7 +108,7 @@ export function registerSshSessionTools(ctx, service) {
     async execute() { const result = service.listTerminalContexts(); if (!result.ok) throw new Error(`ssh_terminal_sessions failed: ${result.error.message}`); return result.value; }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "ssh_terminal_context",
     description: "Read a bounded, redacted range from a user-operated SSH terminal after approval. Use ssh_terminal_sessions first to select a session. This does not consume or alter the visible terminal history.",
     parameters: { session_id: { type: "string", required: true }, after: { type: "integer", description: "Optional cursor from a previous read." }, max_bytes: { type: "integer", description: "1024..98304 bytes; defaults to 24576." } },
@@ -124,7 +124,7 @@ export function registerSshSessionTools(ctx, service) {
     return { kind: "ask", reason: "Agent requests recent manual SSH terminal activity, which may contain sensitive output." };
   });
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "ssh_list",
     description: "List open SSH connections and the active server, without credentials. If AI auto-connect is enabled, also list saved servers for ssh_connect_profile. Skip this when targeting the active server.",
     parameters: {},
@@ -133,6 +133,7 @@ export function registerSshSessionTools(ctx, service) {
         type: "object",
         additionalProperties: false,
         properties: {
+          pinnedConnectionId: { type: "string" },
           activeConnectionId: { oneOf: [{ type: "string" }, { type: "null" }], required: true },
           connections: {
             type: "array",
@@ -174,6 +175,11 @@ export function registerSshSessionTools(ctx, service) {
         const lines = [];
         if (value.connections.length === 0) lines.push("No SSH connection is currently open.");
         else lines.push(...value.connections.map((connection) => `${connection.connectionId === value.activeConnectionId ? "* " : "- "}${connection.name ?? connection.host}: ${connection.username}@${connection.host}:${connection.port}${connection.sessions.length ? " (terminal open)" : ""}`));
+        if (value.pinnedConnectionId !== undefined) {
+          lines.push(value.connections.some((item) => item.connectionId === value.pinnedConnectionId && item.connected)
+            ? "This conversation is pinned to the marked SSH connection."
+            : "This conversation's pinned SSH connection is offline. Ask the operator to change or unpin it.");
+        }
         if (value.resources !== undefined) {
           lines.push("");
           lines.push(value.resources.length === 0
@@ -190,7 +196,7 @@ export function registerSshSessionTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "ssh_connect",
     description: "Open an SSH connection in the right-side terminal and make it the default target for later SSH tools.",
     parameters: {
@@ -237,6 +243,7 @@ export function registerSshSessionTools(ctx, service) {
       }
     },
     async execute(args) {
+      if (service.pinnedTarget?.()) throw new Error(t("请先在 SSH 终端取消此对话的目标固定，再建立其他连接。"));
       const result = await service.connect({
         host: args.host,
         port: args.port,
@@ -250,7 +257,7 @@ export function registerSshSessionTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "ssh_connect_profile",
     description: "Open a saved server by name and make it active in the right-side terminal. Reuses an open connection. Requires AI auto-connect. If disabled, ask the operator to connect. Never fall back to ssh_connect with credentials from chat.",
     parameters: {
@@ -278,13 +285,14 @@ export function registerSshSessionTools(ctx, service) {
       }
     },
     async execute(args) {
+      if (service.pinnedTarget?.()) throw new Error(t("请先在 SSH 终端取消此对话的目标固定，再建立其他连接。"));
       const result = await service.agentConnectProfile({ resource: args.resource });
       if (!result.ok) throw new Error(`ssh_connect_profile failed: ${result.error.message}`);
       return result.value;
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "ssh_exec",
     description: "Run one non-interactive SSH command. Omit connection_id for the active server, without ssh_list. Use ssh_write for interactive shells, containers or onward SSH. On Linux, starts in the verified CWD of one idle terminal shell, or login CWD if no shell is detected. Busy, ambiguous or inaccessible CWD fails. DSH permissions apply. Destructive commands require operator approval to run once. Never retry or bypass rejection. The terminal also shows the command and output.",
     parameters: {
@@ -358,7 +366,7 @@ export function registerSshSessionTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "ssh_read",
     description: "Read active SSH terminal output, including manual input results. No ssh_list needed. Use after ssh_write for new output, or mode=tail for the full recent capture.",
     parameters: {
@@ -396,7 +404,7 @@ export function registerSshSessionTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "ssh_write",
     description: "Send input to the active or specified SSH terminal, opening it if needed. Use Ctrl-C to interrupt. DSH permissions apply and agent-issued destructive or irreversible commands are blocked.",
     parameters: {
@@ -433,7 +441,7 @@ export function registerSshSessionTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "ssh_disconnect",
     description: "Close the active or specified SSH connection and its terminal sessions.",
     parameters: {

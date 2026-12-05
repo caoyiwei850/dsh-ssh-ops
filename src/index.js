@@ -66,6 +66,8 @@ import {
   REMOTE_WORKSPACE_OFFLINE,
   REMOTE_WORKSPACE_OUTSIDE
 } from "./remote-workspace.js";
+import { createConnectionDiagnostic } from "./connection-diagnostics.js";
+import { currentToolConversationId, toolConversationId } from "./tools/conversation.js";
 import { registerSshSessionTools } from "./tools/ssh-session.js";
 import { registerSftpTools } from "./tools/sftp.js";
 import { registerTunnelTools } from "./tools/tunnel.js";
@@ -286,6 +288,7 @@ export const knownHostDomainSpec = defineDomain({
 const settingsRecordSchema = z.object({
   agentAutoConnect: z.boolean().optional(),
   features: featureSettingsSchema.optional(),
+  conversationTargets: z.record(z.string().min(1).max(256), z.string().min(1)).optional(),
   // Interface language chosen by the operator ("zh" | "en"). Absent means
   // "never chosen explicitly", so the settings page adopts whatever DSH
   // Settings → Language is showing and writes that back.
@@ -798,6 +801,12 @@ export default class SshOpsService extends TypertRemoteService {
    * @throws {RemoteWorkspacePathError} on an escape or an offline binding.
    */
   async resolveRemoteToolPath(request, exec) {
+    const pinned = this.pinnedTarget(toolConversationId(exec));
+    if (pinned !== undefined) {
+      const selected = this.resolveConnection(request.connectionId, toolConversationId(exec));
+      if (!selected.ok) throw new RemoteWorkspacePathError(selected.error.message, REMOTE_WORKSPACE_OFFLINE);
+      request = { ...request, connectionId: selected.connectionId };
+    }
     const sessionDirectory = this.sessionDirectoryOf(exec);
     const binding = this.remoteBindingFor(sessionDirectory);
     if (binding === undefined) return { connectionId: request.connectionId, path: request.path, bound: false };
@@ -1020,7 +1029,7 @@ export default class SshOpsService extends TypertRemoteService {
 
   // ── Remote methods ─────────────────────────────────────────────────────────
 
-  async list() {
+  async list(request = {}) {
     const connections = [];
     for (const [connectionId, c] of this.connections) {
       const connection = {
@@ -1040,7 +1049,9 @@ export default class SshOpsService extends TypertRemoteService {
       if (c.agentRevealId !== undefined) connection.agentRevealId = c.agentRevealId;
       connections.push(connection);
     }
-    const value = { connections, activeConnectionId: this.activeConnectionId };
+    const pinnedConnectionId = this.pinnedTarget(request.conversationId);
+    const value = { connections, activeConnectionId: pinnedConnectionId ?? this.activeConnectionId };
+    if (pinnedConnectionId !== undefined) value.pinnedConnectionId = pinnedConnectionId;
     // Saved resources reach the agent only after the operator opted in
     // (issue #25); with the switch off, ssh_list keeps today's strict
     // live-connections-only stance.
@@ -1092,7 +1103,31 @@ export default class SshOpsService extends TypertRemoteService {
    * A refused switch leaves the previous binding intact — clearing it would
    * strand the agent with no target while the panel still shows one.
    */
+  pinnedTarget(conversationId = currentToolConversationId()) {
+    if (conversationId === undefined) return undefined;
+    const targets = this.settingsTable?.get(SETTINGS_ROW_ID)?.conversationTargets;
+    return targets && Object.hasOwn(targets, conversationId) ? targets[conversationId] : undefined;
+  }
+
   async selectConnection(request) {
+    if (request.conversationId !== undefined) {
+      if (request.connectionId !== null) {
+        const connection = this.connections.get(request.connectionId);
+        if (connection === undefined || connection.dead || connection.closing) {
+          return { ok: false, error: fail("connection-lost", t("此对话固定的 SSH 目标已离线。请在 SSH 终端重新选择。")) };
+        }
+      }
+      try {
+        await this.patchSettingsRecord((previous) => {
+          const conversationTargets = { ...previous.conversationTargets, [request.conversationId]: request.connectionId };
+          if (request.connectionId === null) delete conversationTargets[request.conversationId];
+          return { ...previous, conversationTargets };
+        });
+      } catch {
+        return { ok: false, error: fail("conversation-target-save", t("无法保存此对话的 SSH 目标。")) };
+      }
+      return { ok: true, value: { activeConnectionId: request.connectionId ?? this.activeConnectionId } };
+    }
     const connection = this.connections.get(request.connectionId);
     if (connection === void 0) {
       return { ok: false, error: fail("no-connection", noConnectionGuidance(request.connectionId, this.savedResourceNameList(), this.agentAutoConnect)) };
@@ -1160,7 +1195,7 @@ export default class SshOpsService extends TypertRemoteService {
     return this.connectInternal(resolvedRequest);
   }
 
-  async connectInternal(request, profileId = undefined) {
+  async connectInternal(request, profileId = undefined, diagnostic) {
     const id = request.name ? `${request.name}-${randomUUID().slice(0, 8)}` : randomUUID();
     const connectConfig = {
       host: request.host,
@@ -1239,10 +1274,11 @@ export default class SshOpsService extends TypertRemoteService {
       reconnectAttempts: 0,
       reconnectWaiters: []
     };
-    this.connections.set(id, record);
+    if (diagnostic === undefined) this.connections.set(id, record);
+    else diagnostic.record = record;
     let connected;
     try {
-      connected = await this.connectClient(record, request.retries ?? CONNECT_RETRIES);
+      connected = await this.connectClient(record, request.retries ?? CONNECT_RETRIES, diagnostic);
     } catch (error) {
       try { record.client?.end(); } catch {}
       for (const hop of record.hops) { try { hop.end(); } catch {} }
@@ -1255,7 +1291,7 @@ export default class SshOpsService extends TypertRemoteService {
       this.connections.delete(id);
       return connected;
     }
-    this.attachTransportHandlers(record);
+    if (diagnostic === undefined) this.attachTransportHandlers(record);
     const value = {
       connectionId: id,
       host: connectConfig.host,
@@ -1282,7 +1318,7 @@ export default class SshOpsService extends TypertRemoteService {
     if (warnings.length > 0) value.warning = warnings.join("\n");
     // A newly connected server is the natural target for the conversation,
     // even if the browser has not rendered its PTY yet.
-    this.activeConnectionId = id;
+    if (diagnostic === undefined) this.activeConnectionId = id;
     return {
       ok: true,
       value
@@ -1353,7 +1389,7 @@ export default class SshOpsService extends TypertRemoteService {
    * Transient network failures are retried with backoff; authentication
    * failures are not.
    */
-  async connectClient(record, retries = CONNECT_RETRIES) {
+  async connectClient(record, retries = CONNECT_RETRIES, diagnostic) {
     let lastError = null;
     for (let attempt = 0; attempt <= retries; attempt += 1) {
       if (record.closing) {
@@ -1365,7 +1401,9 @@ export default class SshOpsService extends TypertRemoteService {
       let sock;
       if (record.proxyJump.length > 0) {
         try {
-          const chain = await this.connectChain(record.proxyJump, record.connectConfig.host, record.connectConfig.port);
+          if (diagnostic) diagnostic.stage = "jump";
+          const chain = await this.connectChain(record.proxyJump, record.connectConfig.host, record.connectConfig.port, diagnostic !== undefined);
+          diagnostic?.mark("jump");
           record.hops = chain.hops;
           sock = chain.sock;
         } catch (error) {
@@ -1377,6 +1415,10 @@ export default class SshOpsService extends TypertRemoteService {
           await this.sleep(Math.min(2000, 500 * 2 ** attempt));
           continue;
         }
+      }
+      if (diagnostic) {
+        if (sock !== undefined) diagnostic.mark("network");
+        diagnostic.stage = sock === undefined ? "network" : "handshake";
       }
       // A peer whose banner ssh2 refused gets one more attempt with that line
       // normalized first (ssh-banner.js). This is reached only after such a real
@@ -1408,6 +1450,16 @@ export default class SshOpsService extends TypertRemoteService {
           const onError = (cause) => { if (!settled) { settled = true; reject(cause); } };
           const onClose = () => { if (!settled) { settled = true; reject(new Error("connection closed before handshake completed")); } };
           client.once("ready", onReady);
+          if (diagnostic) {
+            client.once("connect", () => {
+              diagnostic.mark("network");
+              diagnostic.stage = "handshake";
+            });
+            client.on("handshake", () => {
+              diagnostic.mark("handshake");
+              diagnostic.stage = "authentication";
+            });
+          }
           client.on("error", onError);
           client.once("close", onClose);
           const config = { ...record.connectConfig };
@@ -1442,11 +1494,21 @@ export default class SshOpsService extends TypertRemoteService {
           });
           if (sock !== undefined) config.sock = sock;
           this.attachHostVerifier(config, record, record.host, record.port, record.hostKeyMode);
+          if (diagnostic && config.hostVerifier) {
+            const verify = config.hostVerifier;
+            config.hostVerifier = (key) => {
+              const accepted = verify(key);
+              if (!accepted) diagnostic.stage = "fingerprint";
+              else diagnostic.mark("fingerprint", record.hostKeyToRecord ? "unrecorded" : "ok");
+              return accepted;
+            };
+          }
           client.connect(config);
         });
         record.dead = false;
         record.reconnectAttempts = 0;
-        await this.persistFirstSeenHostKey(record);
+        if (diagnostic) diagnostic.mark("authentication");
+        else await this.persistFirstSeenHostKey(record);
         return { ok: true };
       } catch (error) {
         // Host-key TOFU rejection is never transient: surface it, don't retry.
@@ -1564,7 +1626,7 @@ export default class SshOpsService extends TypertRemoteService {
    * list of hop clients (for teardown). Each hop config is an inline object
    * {host, port, username, auth, readyTimeout}.
    */
-  async connectChain(proxyJump, targetHost, targetPort) {
+  async connectChain(proxyJump, targetHost, targetPort, diagnostic = false) {
     const hops = [];
     let sock;
     for (let index = 0; index < proxyJump.length; index += 1) {
@@ -1577,7 +1639,7 @@ export default class SshOpsService extends TypertRemoteService {
         // them, so an old switch as a jump host would need its own explicit
         // `legacy` support. The legacy downgrade applies to the target
         // connection (the one that terminates at the device).
-        readyTimeout: hopConfig.readyTimeout ?? 20000
+        readyTimeout: hopConfig.readyTimeout ?? (diagnostic ? 7000 : 20000)
       };
       // Primary + optional secondary factor (dual-factor jump devices): the
       // hop's auth handler walks methods from whatever is configured.
@@ -1621,7 +1683,7 @@ export default class SshOpsService extends TypertRemoteService {
           hopClient.on("error", (cause) => { if (!settled) { settled = true; reject(cause); } });
           hopClient.connect(hopConnectConfig);
         });
-        await this.persistFirstSeenHostKey(hopState);
+        if (!diagnostic) await this.persistFirstSeenHostKey(hopState);
       } catch (error) {
         for (const h of hops) { try { h.end(); } catch {} }
         if (hopState.hostKeyMismatch) {
@@ -2187,7 +2249,7 @@ export default class SshOpsService extends TypertRemoteService {
     }
   }
 
-  async profileConnect(request) {
+  async profileConnect(request, diagnostic) {
     try {
       const record = this.requireProfileTable().get(request.profileId);
       if (record === undefined) return { ok: false, error: fail("no-profile", `SSH resource "${request.profileId}" does not exist`) };
@@ -2240,6 +2302,7 @@ export default class SshOpsService extends TypertRemoteService {
         if (auth === undefined) return { ok: false, error: fail("credential-missing", `jump host "${hop.host}" has no saved credential`) };
         proxyJump.push({ host: hop.host, port: hop.port, username: hop.username, hostKeyMode: hop.hostKeyMode, auth });
       }
+      diagnostic?.mark("configuration");
       return await this.connectInternal({
         name: record.name,
         host: record.host,
@@ -2251,10 +2314,58 @@ export default class SshOpsService extends TypertRemoteService {
         retries: request.retries,
         auth: targetAuth,
         ...(proxyJump.length > 0 ? { proxyJump } : {})
-      }, request.profileId);
+      }, request.profileId, diagnostic);
     } catch (error) {
       return { ok: false, error: fail("profile-connect-failed", error.message) };
     }
+  }
+
+  /** Probe a saved resource with a separate transport and no trust-store writes. */
+  async profileDiagnose({ profileId }) {
+    const diagnostic = createConnectionDiagnostic();
+    try {
+      const connected = await this.profileConnect({ profileId, readyTimeout: 7000, retries: 0 }, diagnostic);
+      if (!connected.ok) {
+        const knownCode = ["no-profile", "credential-missing", "jump-cycle", "host-key-mismatch", "host-key-unseen", "host-key-error"].includes(connected.error.code)
+          ? connected.error.code : "connect-failed";
+        diagnostic.mark(diagnostic.stage, "failed", knownCode);
+      } else {
+        const client = diagnostic.record.client;
+        const check = async (stage, open) => {
+          let timer;
+          try {
+            await Promise.race([
+              new Promise((resolve, reject) => open((error, channel) => {
+                if (error) reject(error);
+                else {
+                  try {
+                    channel.on("error", () => {});
+                    channel.end();
+                    resolve();
+                  } catch (closeError) {
+                    reject(closeError);
+                  }
+                }
+              })),
+              new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), 5000); })
+            ]);
+            diagnostic.mark(stage);
+          } catch (error) {
+            diagnostic.mark(stage, "failed", error.message === "timeout" ? "timeout" : "channel-unavailable");
+          } finally {
+            clearTimeout(timer);
+          }
+        };
+        await Promise.all([
+          check("terminal", (callback) => client.shell({ term: "xterm", cols: 80, rows: 24 }, callback)),
+          check("sftp", (callback) => client.sftp(callback))
+        ]);
+      }
+    } finally {
+      try { diagnostic.record?.client?.end(); } catch {}
+      for (const hop of diagnostic.record?.hops ?? []) { try { hop.end(); } catch {} }
+    }
+    return { ok: true, value: diagnostic.report() };
   }
 
   /**
@@ -2856,6 +2967,10 @@ export default class SshOpsService extends TypertRemoteService {
    */
   async enableShellIntegration(request) {
     const session = this.sessions.get(request.sessionId);
+    if (session && this.pinnedTarget() !== undefined) {
+      const selected = this.resolveConnection(session.connectionId);
+      if (!selected.ok) return selected;
+    }
     const conn = session && this.connections.get(session.connectionId);
     const ready = () => session && conn && this.sessions.get(request.sessionId) === session
       && !conn.dead && !conn.closing && session.exited === null && session.stream
@@ -2948,8 +3063,10 @@ export default class SshOpsService extends TypertRemoteService {
   }
 
   listTerminalContexts() {
+    const pinned = this.pinnedTarget();
     const sessions = [];
     for (const session of this.sessions.values()) {
+      if (pinned !== undefined && session.connectionId !== pinned) continue;
       const connection = this.connections.get(session.connectionId);
       if (!connection) continue;
       const history = this.terminalContextHistory(session);
@@ -2963,6 +3080,10 @@ export default class SshOpsService extends TypertRemoteService {
   readTerminalContext(request) {
     const session = this.sessions.get(request.sessionId);
     if (!session) return { ok: false, error: fail("no-session", `session "${request.sessionId}" does not exist`) };
+    if (this.pinnedTarget() !== undefined) {
+      const selected = this.resolveConnection(session.connectionId);
+      if (!selected.ok) return selected;
+    }
     const maxBytes = request.maxBytes ?? 24 * 1024;
     const history = this.terminalContextHistory(session);
     const relativeAfter = request.after === undefined ? undefined : request.after - history.start;
@@ -3914,7 +4035,18 @@ export default class SshOpsService extends TypertRemoteService {
    * single connection, fall back to it so a normal conversational request
    * never has to expose an implementation-only UUID to the user.
    */
-  resolveConnection(connectionId) {
+  resolveConnection(connectionId, conversationId = currentToolConversationId()) {
+    const pinned = this.pinnedTarget(conversationId);
+    if (pinned !== undefined) {
+      if (connectionId !== undefined && connectionId !== pinned) {
+        return { ok: false, error: fail("conversation-target-mismatch", t("此对话已固定 SSH 目标。请在 SSH 终端更换或取消固定。")) };
+      }
+      const connection = this.connections.get(pinned);
+      if (connection === undefined || connection.dead || connection.closing) {
+        return { ok: false, error: fail("conversation-target-offline", t("此对话固定的 SSH 目标已离线。请在 SSH 终端重新选择。")) };
+      }
+      return { ok: true, connectionId: pinned, connection };
+    }
     const resourceNames = this.savedResourceNameList();
     if (connectionId !== undefined) {
       const connection = this.connections.get(connectionId);
@@ -5098,9 +5230,59 @@ export default class SshOpsService extends TypertRemoteService {
   async sftpTransferList(request) {
     try {
       await this.transferTasks.load();
-      this.transferTasks.attach(request.connectionId, this.connections?.get(request.connectionId));
-      return { ok: true, value: { transfers: this.transferTasks.list(request.connectionId) } };
+      if (request.connectionId !== undefined) {
+        this.transferTasks.attach(request.connectionId, this.connections?.get(request.connectionId));
+        return { ok: true, value: { transfers: this.transferTasks.list(request.connectionId) } };
+      }
+      for (const [id, connection] of this.connections) {
+        if (!connection.dead && !connection.closing) this.transferTasks.attach(id, connection);
+      }
+      const transfers = this.transferTasks.list().map((task) => {
+        const conn = this.connections.get(task.connectionId);
+        let server = conn ? `${conn.name || conn.host} · ${conn.username}@${conn.host}:${conn.port}` : undefined;
+        if (server === undefined) {
+          try {
+            const [host, port, username] = JSON.parse(this.transferTasks.entries.get(task.id)?.identity);
+            server = `${username}@${host}:${port}`;
+          } catch { /* Older journal entries may lack an identity. */ }
+        }
+        return {
+          ...task,
+          connectionId: conn && !conn.dead && !conn.closing ? task.connectionId : null,
+          source: task.source.split(/[\\/]/).pop(),
+          ...(server ? { server } : {})
+        };
+      });
+      return { ok: true, value: { transfers } };
     } catch (error) { return { ok: false, error: fail("sftp-transfer-journal", error.message) }; }
+  }
+
+  resumingUploads = new Set();
+
+  async sftpTransferResume({ connectionId, id }) {
+    const selected = this.resolveConnection(connectionId);
+    if (!selected.ok) return selected;
+    const tasks = this.transferTasks;
+    try {
+      await tasks.load();
+      tasks.attach(connectionId, selected.connection);
+    } catch {
+      return { ok: false, error: fail("sftp-transfer-journal", "Could not read the transfer journal") };
+    }
+    const task = tasks.entries.get(id);
+    const identity = transferConnectionIdentity(selected.connection);
+    if (!task || !identity || task.identity !== identity || task.connectionId !== connectionId
+      || selected.connection.dead || selected.connection.closing || this.resumingUploads?.has(id)
+      || (task.status !== "failed" && task.status !== "cancelled")) {
+      return { ok: false, error: fail("sftp-resume-invalid", "Connect to the original server before resuming this upload") };
+    }
+    this.resumingUploads ??= new Set();
+    this.resumingUploads.add(id);
+    void this.sftpUploadLocalFile({ connectionId, localPath: task.source, remotePath: task.target, resumeId: id })
+      .then((result) => { if (!result.ok) task.error = result.error.message; })
+      .catch(() => { task.error = "Could not resume upload"; })
+      .finally(() => this.resumingUploads.delete(id));
+    return { ok: true, value: { taskId: id } };
   }
 
   async sftpTransferDiscard(request) {
@@ -5112,7 +5294,7 @@ export default class SshOpsService extends TypertRemoteService {
       await this.transferTasks.load();
       this.transferTasks.attach(selected.connectionId, selected.connection);
       const task = this.transferTasks.entries.get(request.id);
-      if (!task || task.connectionId !== selected.connectionId || task.status === "running" || task.status === "done") return { ok: false, error: fail("sftp-transfer-invalid", "Transfer not found, active, or on another server") };
+      if (!task || task.connectionId !== selected.connectionId || this.resumingUploads?.has(request.id) || task.status === "running" || task.status === "done") return { ok: false, error: fail("sftp-transfer-invalid", "Transfer not found, active, or on another server") };
       const suffix = task.partial.startsWith(`${task.target}.dsh-upload-`) ? task.partial.slice(`${task.target}.dsh-upload-`.length) : "";
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/i.test(suffix)) return { ok: false, error: fail("sftp-transfer-invalid", "Refusing to remove an unrecognized partial path") };
       candidate = task;

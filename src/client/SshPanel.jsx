@@ -1034,7 +1034,7 @@ function BatchDialog({ api, task, onDone }) {
   );
 }
 
-export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSignal }) {
+export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSignal, conversationId }) {
   // Repaint on language change; child tabs re-render with this root.
   useLanguage();
   const ui = useSshUi();
@@ -1142,6 +1142,53 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
   const paneConnections = visiblePaneConnections(ui.connections, view.connectionIds);
   const resolvedActiveConnectionId = resolvePaneActiveConnection(paneConnections, view.activeConnectionId);
   const active = paneConnections.find((c) => c.connectionId === resolvedActiveConnectionId);
+  const [conversationTarget, setConversationTarget] = useState(null);
+  const [pinBusy, setPinBusy] = useState(false);
+  const pinRevision = useRef(0);
+  const displayedConversation = useRef(conversationId);
+  displayedConversation.current = conversationId;
+  const pinnedId = conversationTarget?.conversationId === conversationId ? conversationTarget?.connectionId : undefined;
+  const agentTargetId = pinnedId ?? ui.activeConnectionId;
+  const pinnedConnection = ui.connections.find((conn) => conn.connectionId === pinnedId && conn.connected !== false);
+
+  useEffect(() => {
+    if (typeof conversationId !== "string" || !conversationId) return;
+    let stopped = false;
+    let pending = false;
+    const refreshTarget = async () => {
+      if (pending) return;
+      pending = true;
+      const revision = pinRevision.current;
+      try {
+        const result = await api.list({ conversationId });
+        if (!stopped && pinRevision.current === revision) {
+          setConversationTarget({ conversationId, connectionId: result.pinnedConnectionId });
+        }
+      } catch { /* Keep the last binding visible during a transient outage. */ }
+      finally { pending = false; }
+    };
+    void refreshTarget();
+    const timer = setInterval(refreshTarget, 2500);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [api, conversationId]);
+
+  const setPinnedTarget = async (connectionId) => {
+    pinRevision.current++;
+    setPinBusy(true);
+    try {
+      await api.selectConnection({ connectionId, conversationId });
+      if (displayedConversation.current === conversationId) {
+        setConversationTarget({ conversationId, connectionId: connectionId ?? undefined });
+        sshUiSetError(null);
+      }
+    } catch (error) {
+      if (displayedConversation.current === conversationId) sshUiSetError(error?.message ?? String(error));
+    } finally {
+      pinRevision.current++;
+      setPinBusy(false);
+    }
+  };
+
 
   useEffect(() => {
     reconcileViews(ui.connections);
@@ -1319,7 +1366,7 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
       <div style={panelStyles.serverTabs}>
         {paneConnections.map((conn) => {
           const isActive = conn.connectionId === resolvedActiveConnectionId;
-          const isAgentTarget = conn.connectionId === ui.activeConnectionId;
+          const isAgentTarget = conn.connectionId === agentTargetId;
           return (
             <div key={conn.connectionId} style={{ ...panelStyles.serverTab, ...(isActive ? panelStyles.serverTabActive : {}), ...(isAgentTarget ? panelStyles.serverTabAgent : {}) }}>
               <button
@@ -1370,6 +1417,14 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
         <TerminalAppearanceButton style={{ ...panelStyles.btnSmall, marginLeft: "auto", marginBottom: 4, flexShrink: 0,
           display: "inline-flex", alignItems: "center", justifyContent: "center", color: "var(--dsh-ssh-ops-muted, #8b93a1)" }} />
       </div>
+
+      {typeof conversationId === "string" && conversationId && <div style={panelStyles.tabs}>
+        {pinnedId !== undefined && <span role="status">
+          {pinnedConnection ? t(`此对话的 Agent 目标：${pinnedConnection.name || pinnedConnection.host}`) : t("此对话固定的 SSH 目标已离线。请在 SSH 终端重新选择。")}
+        </span>}
+        {active && pinnedId !== active.connectionId && <button type="button" style={panelStyles.btnSmall} disabled={pinBusy} onClick={() => setPinnedTarget(active.connectionId)}>{t("将当前服务器固定到对话")}</button>}
+        {pinnedId !== undefined && <button type="button" style={panelStyles.btnSmall} disabled={pinBusy} onClick={() => setPinnedTarget(null)}>{t("取消固定目标")}</button>}
+      </div>}
 
       {ui.error && <div style={panelStyles.error}>{ui.error}</div>}
 
@@ -1467,25 +1522,22 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
             )}
           </div>
         </TabErrorBoundary>
-        {active && (
-          <>
-            <TabErrorBoundary key="files">
-              <div style={{ ...panelStyles.tabPane, display: tab === "files" ? "flex" : "none" }}>
-                <SshFiles
-                  api={api}
-                  connectionId={active.connectionId}
-                  onCd={cdFromFiles}
-                  initialPath={ui.projectTarget?.connectionId === active.connectionId ? ui.projectTarget.path : "/"}
-                />
-              </div>
-            </TabErrorBoundary>
-            {showTunnels && <TabErrorBoundary key="tunnels">
-              <div style={{ ...panelStyles.tabPane, display: tab === "tunnels" ? "flex" : "none" }}>
-                <SshTunnels api={api} connectionId={active.connectionId} />
-              </div>
-            </TabErrorBoundary>}
-          </>
-        )}
+        <TabErrorBoundary key="files">
+          <div style={{ ...panelStyles.tabPane, display: tab === "files" ? "flex" : "none" }}>
+            <SshFiles
+              api={api}
+              connectionId={active?.connectionId}
+              serverLabel={active?.name || active?.host}
+              onCd={cdFromFiles}
+              initialPath={active && ui.projectTarget?.connectionId === active.connectionId ? ui.projectTarget.path : "/"}
+            />
+          </div>
+        </TabErrorBoundary>
+        {active && showTunnels && <TabErrorBoundary key="tunnels">
+          <div style={{ ...panelStyles.tabPane, display: tab === "tunnels" ? "flex" : "none" }}>
+            <SshTunnels api={api} connectionId={active.connectionId} />
+          </div>
+        </TabErrorBoundary>}
         {showDatabase && <TabErrorBoundary key="database">
           <div style={{ ...panelStyles.tabPane, display: tab === "database" ? "flex" : "none" }}>
             <SshDatabase api={api} />
@@ -1768,8 +1820,9 @@ const panelStyles = {
     display: "flex",
     alignItems: "center",
     gap: 2,
-    border: "1px solid var(--dsh-ssh-ops-border, #3a414b)",
-    borderBottom: "none",
+    borderStyle: "solid",
+    borderWidth: "1px 1px 0",
+    borderColor: "var(--dsh-ssh-ops-border, #3a414b)",
     borderRadius: "6px 6px 0 0",
     background: "var(--dsh-ssh-ops-tab, #1a1f26)",
     color: "var(--dsh-ssh-ops-muted, #8b93a1)",
@@ -1780,7 +1833,8 @@ const panelStyles = {
   serverTabActive: {
     background: "var(--dsh-ssh-ops-bg, #101418)",
     color: "var(--dsh-ssh-ops-text, #d7dbe2)",
-    borderBottom: "2px solid #2d6cdf"
+    borderWidth: "1px 1px 2px",
+    borderColor: "var(--dsh-ssh-ops-border, #3a414b) var(--dsh-ssh-ops-border, #3a414b) #2d6cdf"
   },
   /**
    * The connection the agent's connection-less tool calls resolve to.

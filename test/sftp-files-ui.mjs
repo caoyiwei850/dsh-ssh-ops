@@ -154,9 +154,12 @@ console.log("sftp files ui: editor policy, favorites store, filter and JSX wirin
     const { SshFiles } = createRequire(import.meta.url)(bundle);
     const { createRoot } = await import("react-dom/client");
     const uploaded = [];
+    const resumed = [];
     const existingNames = ["a.txt", "b.txt", "existing-only.txt"];
     const api = {
       list: async () => ({ connections: [] }),
+      sftpTransferList: async () => ({ transfers: [{ id: "pending", connectionId: "other", source: "agent.txt", target: "/out", status: "failed" }] }),
+      sftpTransferResume: async (...args) => { resumed.push(args); },
       sftpList: async (_id, path) => ({
         path,
         entries: path === "/"
@@ -180,6 +183,18 @@ console.log("sftp files ui: editor policy, favorites store, filter and JSX wirin
     await act(async () => [...document.querySelectorAll('[role="dialog"] button')].find((button) => button.textContent === "保留两份").click());
     assert.deepEqual(uploaded, [["/docs/a (1).txt", false], ["/docs/b (1).txt", false], ["/docs/new.txt", false]]);
     assert.equal(document.querySelector('[role="dialog"]'), null);
+    const center = () => document.querySelector('section[aria-label="传输任务"]');
+    assert.match(center().textContent, /agent\.txt/);
+    assert.match(center().textContent, /3 个文件/);
+    await act(async () => [...center().querySelectorAll("button")].find((button) => button.textContent === "续传").click());
+    assert.deepEqual(resumed, [["other", "pending"]], "resume uses the task’s connection, not the browsed server");
+    const filter = center().querySelector("select");
+    await act(async () => {
+      filter.value = "download";
+      filter.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    assert.doesNotMatch(center().textContent, /agent\.txt|3 个文件/);
+    assert.match(center().textContent, /暂无传输任务/);
   } finally {
     if (root) await act(async () => root.unmount());
     dom.window.close();

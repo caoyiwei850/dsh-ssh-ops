@@ -12,7 +12,7 @@
  * client-side deadlines so the agent gets the specific message ("timed out
  * connecting…", "…cancelled") from the layer that knows what hung.
  */
-import { defineTool } from "@deepseek-ai/dsh-tools";
+import { defineConversationTool } from "./conversation.js";
 import { backupSummary, pickSshConnectionId } from "../db-ops.js";
 import { t } from "../i18n/core.js";
 
@@ -55,14 +55,14 @@ export function registerDbTools(ctx, service, { onDemand = false } = {}) {
     return admittedSteps.get(step);
   };
   const registerOperation = (options) => {
-    const definition = defineTool(options);
+    const definition = defineConversationTool(options);
     if (conditional) deferred.set(definition.name, definition);
     if (registryAdmission) return;
     if (stepAdmission) return ctx.tools.register(definition, { when });
     return ctx.tools.register(definition);
   };
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "db_connect",
     timeoutMs: DB_TOOL_TIMEOUT_MS,
     description: "Connect to a database and return its ID for later database tools. See via_ssh for loopback routing and ssl for TLS."
@@ -101,6 +101,10 @@ export function registerDbTools(ctx, service, { onDemand = false } = {}) {
         resolveActive: () => service.resolveConnection(undefined)
       });
       if (routed.error) throw new Error(`db_connect failed: ${routed.error.message}`);
+      if (routed.sshConnectionId && service.pinnedTarget?.()) {
+        const selection = service.resolveConnection(routed.sshConnectionId);
+        if (!selection.ok) throw new Error(`db_connect failed: ${selection.error.message}`);
+      }
       const result = await service.dbConnect({
         type: args.type, host: args.host, port: args.port, database: args.database,
         username: args.username, password: args.password, ssl: args.ssl,
@@ -112,7 +116,7 @@ export function registerDbTools(ctx, service, { onDemand = false } = {}) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "db_list_connections",
     timeoutMs: DB_TOOL_TIMEOUT_MS,
     description: "List open database connections with IDs, endpoints and accounts."

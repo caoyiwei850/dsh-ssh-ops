@@ -1,3 +1,4 @@
+import { ConnectionDiagnostics } from "./ConnectionDiagnostics.jsx";
 /**
  * Durable SSH resource management for its first-class Settings section. Server coordinates
  * live in the host storage domain; secrets only cross the web boundary through
@@ -615,6 +616,7 @@ export function SshResources({ api, credentials, pluginManager, openPluginManage
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [setupTab, setSetupTab] = useState("groups");
   const [featureSettings, setFeatureSettings] = useState(null);
+  const [diagnosisProfile, setDiagnosisProfile] = useState(null);
   const [featureSaving, setFeatureSaving] = useState(false);
   const [knownHosts, setKnownHosts] = useState([]);
   const [forgetBusy, setForgetBusy] = useState(null);
@@ -962,6 +964,7 @@ export function SshResources({ api, credentials, pluginManager, openPluginManage
             <button type="button" disabled={!kh} onClick={() => kh && setHostKeyPopup(kh)} title={kh ? t(`已信任主机指纹（${kh.algorithm}）· 点击查看/复制/忘记`) : t("尚未信任该主机指纹")} aria-label={kh ? t(`查看 ${profile.host}:${profile.port} 的主机指纹`) : t("尚未信任主机指纹")} style={styles.iconButton}><ShieldIcon trusted={!!kh} /></button>
           );
         })()}
+        {typeof api.profileDiagnose === "function" && <button type="button" onClick={() => setDiagnosisProfile(profile)} style={styles.actionTextButton}>{t("测试连接")}</button>}
         {profile.connected && <button type="button" onClick={() => disconnectProfile(profile)} title={t("断开连接")} aria-label={t(`断开 ${profile.name}`)} style={styles.actionTextButton}>{t("断开")}</button>}
         <button type="button" disabled={connecting === profile.profileId || !profile.credentialConfigured} onClick={() => connect(profile)} title={connecting === profile.profileId ? t("连接中") : profile.defaultProjectPath ? t(`进入项目 ${profile.defaultProjectPath}`) : t("连接并打开终端")} aria-label={profile.defaultProjectPath ? t(`进入 ${profile.name} 的项目目录`) : t(`连接 ${profile.name}`)} style={{ ...styles.actionTextButton, ...styles.actionTextPrimary }}>{connecting === profile.profileId ? t("连接中") : profile.defaultProjectPath ? t("进入项目") : t("连接")}</button>
         {connecting === profile.profileId && <button type="button" onClick={() => cancelConnect(profile)} title={t("取消连接")} aria-label={t(`取消连接 ${profile.name}`)} style={styles.iconButton}><ActionIcon kind="disconnect" /></button>}
@@ -1117,6 +1120,7 @@ export function SshResources({ api, credentials, pluginManager, openPluginManage
           </label>
         </section>
       </div>}
+      {diagnosisProfile && <ConnectionDiagnostics api={api} profile={diagnosisProfile} onClose={() => setDiagnosisProfile(null)} styles={styles} />}
       {setupTab === "groups" && <div style={styles.sectionStack}>
         <section style={styles.groupPanel}>
           <div style={styles.sectionBar}>

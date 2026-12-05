@@ -65,8 +65,8 @@ export class SshApi {
     throw new SshApiError(business.error?.code ?? "rpc-failed", business.error?.message ?? "remote call failed");
   }
 
-  list() {
-    return this.call("list", {});
+  list(request = {}) {
+    return this.call("list", request);
   }
 
   connect(input) {
@@ -128,6 +128,10 @@ export class SshApi {
 
   profileMentionList() { return this.call("profileMentionList", {}); }
   profileConnectionStatus() { return this.call("profileConnectionStatus", {}); }
+
+  profileDiagnose(profileId) {
+    return this.call("profileDiagnose", { profileId });
+  }
 
   profileList() {
     return this.call("profileList", {});
@@ -329,8 +333,12 @@ export class SshApi {
     return this.call("sftpDelete", { connectionId, path });
   }
 
+  sftpTransferResume(connectionId, id) {
+    return this.call("sftpTransferResume", { connectionId, id });
+  }
+
   sftpTransferList(connectionId) {
-    return this.call("sftpTransferList", { connectionId });
+    return this.call("sftpTransferList", connectionId === undefined ? {} : { connectionId });
   }
 
   sftpTransferDiscard(connectionId, id) {

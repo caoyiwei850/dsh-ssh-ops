@@ -7,6 +7,7 @@ import { MAX_EDITABLE_BYTES, changedLineRegions, decodeEditableText, encodeEdita
 import { favoritesKey, readFavorites, writeFavorites, toggleFavorite } from "./sftp-favorites.js";
 import { t } from "../i18n/core.js";
 import { searchRemoteFiles } from "./remote-file-search.js";
+import { transferCenter } from "./transfer-center.js";
 import { streamDownload } from "./stream-download.js";
 import { checkpointDestination, checkpointFile, createDownloadCheckpoint, deleteDownloadCheckpoint, listDownloadCheckpoints, withDownloadLock } from "./download-checkpoints.js";
 const { useEffect, useState } = React;
@@ -32,7 +33,7 @@ function nextUploadName(name, entries) {
   return `${stem} (${index})${extension}`;
 }
 
-export function SshFiles({ api, connectionId, onCd, initialPath = "/" }) {
+export function SshFiles({ api, connectionId, serverLabel, onCd, initialPath = "/" }) {
   const [cwd, setCwd] = useState("/");
   const [entries, setEntries] = useState(null);
   const [error, setError] = useState(null);
@@ -49,9 +50,10 @@ export function SshFiles({ api, connectionId, onCd, initialPath = "/" }) {
   const [scpDownloadPath, setScpDownloadPath] = useState("");
   const [filter, setFilter] = useState("");
   const [favorites, setFavorites] = useState([]);
-  const [favoritesStorageKey, setFavoritesStorageKey] = useState(null);
-  const favoritesKeyRef = React.useRef(favoritesStorageKey);
-  favoritesKeyRef.current = favoritesStorageKey;
+  const [favoritesIdentity, setFavoritesIdentity] = useState(null);
+  const favoritesStorageKey = favoritesIdentity?.connectionId === connectionId ? favoritesIdentity?.key : null;
+  const checkpointRequest = React.useRef(0);
+  const activeBrowser = React.useRef(false);
   const [editing, setEditing] = useState(null);
   const [previewChanges, setPreviewChanges] = useState(false);
   const [lastSave, setLastSave] = useState(null);
@@ -59,11 +61,14 @@ export function SshFiles({ api, connectionId, onCd, initialPath = "/" }) {
   connectionRef.current = connectionId;
   const [editorBusy, setEditorBusy] = useState(false);
   const [dragActive, setDragActive] = useState(false);
-  const [tasks, setTasks] = useState([]);
+  const center = transferCenter(api);
+  const tasks = React.useSyncExternalStore(center.subscribe, center.snapshot);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [direction, setDirection] = useState("all");
+  const [agentActionId, setAgentActionId] = useState(null);
   const [agentTasks, setAgentTasks] = useState([]);
   const [persistDownloads, setPersistDownloads] = useState(false);
   const [checkpoints, setCheckpoints] = useState([]);
-  const taskId = React.useRef(0);
   const controllers = React.useRef(new Map());
   const uploadController = React.useRef(null);
   const [uploadConflict, setUploadConflict] = useState(null);
@@ -72,31 +77,54 @@ export function SshFiles({ api, connectionId, onCd, initialPath = "/" }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchState, setSearchState] = useState(null);
-  const updateTask = (id, patch) => setTasks((items) => items.map((item) => item.id === id ? { ...item, ...patch } : item));
-  const addTask = (task) => { const id = ++taskId.current; setTasks((items) => [{ ...task, id }, ...items.filter((item, index) => item.status === "running" || index < 49)]); return id; };
+  const updateTask = center.patch;
+  const addTask = (task) => {
+    setTransferOpen(true);
+    return center.add({ ...task, server: serverLabel }, (id) => controllers.current.get(id)?.abort());
+  };
+  const agentTaskAction = async (task, action) => {
+    setAgentActionId(task.id);
+    try {
+      await action.call(api, task.connectionId, task.id);
+      if (action === api.sftpTransferDiscard) setAgentTasks((items) => items.filter((item) => item.id !== task.id));
+    } catch (err) {
+      setError(err?.message ?? String(err));
+    } finally {
+      setAgentActionId(null);
+    }
+  };
   useEffect(() => () => { searchController.current?.abort(); for (const controller of controllers.current.values()) controller.abort(); }, []);
   useEffect(() => () => uploadController.current?.abort(), [connectionId]);
   useEffect(() => { searchController.current?.abort(); searchController.current = null; setSearchState(null); }, [connectionId]);
   useEffect(() => {
     let active = true;
     setAgentTasks([]);
-    if (!connectionId || typeof api.sftpTransferList !== "function") return () => { active = false; };
+    if (!transferOpen || typeof api.sftpTransferList !== "function") return () => { active = false; };
+    let pending = false;
     const refresh = async () => {
-      try { const result = await api.sftpTransferList(connectionId); if (active) setAgentTasks(result.transfers ?? []); } catch { /* Older hosts may not expose the registry. */ }
+      if (pending) return;
+      pending = true;
+      try { const result = await api.sftpTransferList(); if (active) setAgentTasks(result.transfers ?? []); }
+      catch { /* Older hosts may not expose the all-server registry. */ }
+      finally { pending = false; }
     };
     void refresh();
     const timer = setInterval(refresh, 1500);
     return () => { active = false; clearInterval(timer); };
-  }, [api, connectionId]);
+  }, [api, transferOpen]);
 
-  const refreshCheckpoints = async (identity = favoritesStorageKey) => {
-    if (!identity) return;
-    try {
-      const items = await listDownloadCheckpoints(identity);
-      if (favoritesKeyRef.current === identity) setCheckpoints(items);
-    } catch { if (favoritesKeyRef.current === identity) setCheckpoints([]); }
+  const refreshCheckpoints = async () => {
+    const request = ++checkpointRequest.current;
+    const items = await listDownloadCheckpoints(undefined, { all: true }).catch(() => []);
+    if (activeBrowser.current && request === checkpointRequest.current) setCheckpoints(items);
   };
-  useEffect(() => { setCheckpoints([]); void refreshCheckpoints(favoritesStorageKey); }, [favoritesStorageKey]);
+  useEffect(() => {
+    activeBrowser.current = true;
+    return () => { activeBrowser.current = false; };
+  }, []);
+  useEffect(() => {
+    if (transferOpen) void refreshCheckpoints();
+  }, [transferOpen]);
 
   const fetchVerifiedDownload = async (query, task, signal) => {
     const id = globalThis.crypto?.randomUUID?.();
@@ -126,12 +154,12 @@ export function SshFiles({ api, connectionId, onCd, initialPath = "/" }) {
   };
 
   const resumeCheckpoint = async (checkpoint) => {
-    if (typeof globalThis.showSaveFilePicker !== "function") return;
+    if (!connectionId || checkpoint.identity !== favoritesStorageKey || typeof globalThis.showSaveFilePicker !== "function") return;
     let destination;
     try { destination = await globalThis.showSaveFilePicker({ suggestedName: checkpoint.path.split("/").pop() || "download" }); }
     catch (err) { if (err?.name !== "AbortError") setError(err?.message ?? String(err)); return; }
     const controller = new AbortController();
-    const task = addTask({ name: checkpoint.path.split("/").pop(), kind: "download", status: "running", sent: checkpoint.offset, total: checkpoint.total, cancellable: true, resuming: true });
+    const task = addTask({ name: checkpoint.path.split("/").pop(), kind: "download", checkpointId: checkpoint.id, status: "running", sent: checkpoint.offset, total: checkpoint.total, cancellable: true, resuming: true });
     controllers.current.set(task, controller);
     try {
       await withDownloadLock(checkpoint.id, async () => {
@@ -184,14 +212,15 @@ export function SshFiles({ api, connectionId, onCd, initialPath = "/" }) {
   // session, so resolve the stable host/port/username key once here.
   useEffect(() => {
     let cancelled = false;
-    setFavoritesStorageKey(null);
+    setFavoritesIdentity(null);
+    if (!connectionId) return;
     (async () => {
       try {
         const value = await api.list();
         if (cancelled) return;
         const connection = (value?.connections ?? []).find((item) => item.connectionId === connectionId);
         const key = favoritesKey(connection);
-        setFavoritesStorageKey(key);
+        setFavoritesIdentity({ connectionId, key });
         setFavorites(readFavorites(globalThis.localStorage, key));
       } catch {
         // Favorites are cosmetic: a failed lookup simply shows none.
@@ -237,6 +266,12 @@ export function SshFiles({ api, connectionId, onCd, initialPath = "/" }) {
     setScpUploadPath("");
     setScpDownloadPath("");
     if (connectionId) load(initialPath);
+    else {
+      loadSeq.current++;
+      setEntries(null);
+      setBusy(false);
+      setError(null);
+    }
   }, [connectionId, initialPath]);
 
   const goUp = () => {
@@ -666,6 +701,64 @@ export function SshFiles({ api, connectionId, onCd, initialPath = "/" }) {
   const visibleEntries = entries === null ? null : filterEntries(entries, filter);
   const changes = editing && previewChanges ? changedLineRegions(editing.original, editing.text) : null;
 
+  const transferButton = <button type="button" style={filesStyles.btn} aria-expanded={transferOpen} onClick={() => setTransferOpen(!transferOpen)}>{t("传输任务")}</button>;
+  const transferTasksView = transferOpen && (
+    <section aria-label={t("传输任务")} style={{ ...filesStyles.scpCard, maxHeight: 260, overflowY: "auto" }}>
+        <div style={filesStyles.inlineForm}>
+          <strong>{t("传输任务")}</strong>
+          <select aria-label={t("传输方向")} value={direction} onChange={(event) => setDirection(event.target.value)} style={filesStyles.input}>
+            <option value="all">{t("全部")}</option>
+            <option value="upload">{t("上传")}</option>
+            <option value="download">{t("下载")}</option>
+          </select>
+          {tasks.some((task) => task.status !== "running") && <button style={filesStyles.btnTiny} onClick={center.clearFinished}>{t("清除浏览器已结束任务")}</button>}
+        </div>
+        {typeof globalThis.showSaveFilePicker === "function" && <div style={filesStyles.compatNotice}>
+        <label><input type="checkbox" checked={persistDownloads} onChange={(event) => setPersistDownloads(event.target.checked)} /> {t("允许下载跨重启续传")}</label>
+        {(persistDownloads || checkpoints.length > 0) && <div>{t("未完成的文件会以明文保存在此浏览器的本地存储中，占用磁盘空间；请在完成后或不再需要时清理。")}</div>}
+        {direction !== "upload" && checkpoints.filter((checkpoint) => !tasks.some((task) => task.checkpointId === checkpoint.id && task.status === "running")).map((checkpoint) => <div key={checkpoint.id} style={filesStyles.inlineForm}>
+          <span title={checkpoint.path}>{t("下载续传")} · {checkpoint.identity.replace("dsh-ssh-ops:sftp-favorites:", "")} · {checkpoint.path} · {formatSize(checkpoint.offset)} / {formatSize(checkpoint.total)}</span>
+          <button type="button" style={filesStyles.btnTiny} disabled={checkpoint.identity !== favoritesStorageKey} onClick={() => { void resumeCheckpoint(checkpoint); }}>{t("续传")}</button>
+          {checkpoint.identity !== favoritesStorageKey && <span>{t("切换到原服务器后可续传")}</span>}
+          <button type="button" style={filesStyles.btnTiny} onClick={() => {
+            if (!globalThis.confirm?.(t("删除本地未完成的下载？"))) return;
+            void withDownloadLock(checkpoint.id, () => deleteDownloadCheckpoint(checkpoint.id)).then(() => refreshCheckpoints()).catch((err) => setError(err.message));
+          }}>{t("清理")}</button>
+        </div>)}
+      </div>}
+        {direction !== "download" && agentTasks.map((task) => {
+          const canRetry = task.status === "failed" || task.status === "cancelled";
+          return <div key={task.id} style={filesStyles.uploadProgress} role="status">
+            <span title={task.id}>{t("AI 上传任务")} · {task.source.split(/[\\/]/).pop()} → {task.target} · {task.server && `${task.server} · `}{task.status === "running" ? t("进行中") : task.status === "done" ? t("已完成") : task.status === "cancelled" ? t("已取消") : t("失败")} {task.error}</span>
+            {task.status === "running" && <progress value={task.sent} max={Math.max(task.total, 1)} />}
+            {task.status === "running" && task.connectionId && typeof api.sftpTransferCancel === "function" && <button style={filesStyles.btnTiny} onClick={() => agentTaskAction(task, api.sftpTransferCancel)}>{t("取消")}</button>}
+            {canRetry && !task.connectionId && <span>{t("连接原服务器后可继续此上传")}</span>}
+            {canRetry && task.connectionId && typeof api.sftpTransferResume === "function" && <button style={filesStyles.btnTiny} disabled={agentActionId === task.id} onClick={() => agentTaskAction(task, api.sftpTransferResume)}>{t("续传")}</button>}
+            {canRetry && task.connectionId && typeof api.sftpTransferDiscard === "function" && <button style={filesStyles.btnTiny} disabled={agentActionId === task.id} onClick={() => {
+              if (globalThis.confirm?.(t("删除此上传的远端残留文件？"))) void agentTaskAction(task, api.sftpTransferDiscard);
+            }}>{t("清理残留")}</button>}
+          </div>;
+        })}
+        {tasks.filter((task) => direction === "all" || task.kind === direction).map((task) => <div key={task.id} style={filesStyles.uploadProgress} role="status">
+          <span>{task.kind === "upload" ? t("上传") : t("下载")} · {task.name} · {task.server && `${task.server} · `}{task.status === "running" ? (task.resuming ? t("正在验证并续传…") : task.verifying ? t("正在计算远端校验值…") : task.writing ? t("远端写入中") : t("进行中")) : task.status === "done" ? t("已完成") : task.status === "cancelled" ? t("已取消") : t("失败")} {task.skipped > 0 && t(`已跳过 ${task.skipped} 个文件`)} {task.error || ""}</span>
+          {task.status === "running" && !task.verifying && !task.resuming && task.kind === "download" && task.speed > 0 && <span>{formatSize(task.sent)}{task.total != null ? ` / ${formatSize(task.total)}` : ""} · {formatSize(task.speed)}/s{task.total != null && task.sent < task.total ? ` · ${t("剩余约")} ${Math.ceil((task.total - task.sent) / task.speed)}s` : ""}</span>}
+          {task.status === "running" && (task.verifying || task.resuming
+            ? <><progress aria-label={t("正在计算远端校验值…")} value={task.verification?.total > 0 ? Math.min(task.verification.bytes, task.verification.total) : undefined} max={task.verification?.total || 1} />
+              {task.verification?.total > 0 && <span>{formatSize(task.verification.bytes)} / {formatSize(task.verification.total)}</span>}</>
+            : task.total != null && <progress value={task.sent} max={Math.max(task.total, 1)} />)}
+          {task.status === "running" && task.cancellable && <button style={filesStyles.btnTiny} onClick={task.cancel}>{t("取消")}</button>}
+        </div>)}
+        {!tasks.some((task) => direction === "all" || task.kind === direction) && (direction === "download" || agentTasks.length === 0) && (direction === "upload" || checkpoints.length === 0) && <div>{t("暂无传输任务")}</div>}
+      </section>
+  );
+
+  if (!connectionId) return <div style={filesStyles.root}>
+    <div style={filesStyles.toolbar}>{transferButton}</div>
+    {error && <div role="alert" style={filesStyles.error}>{error}</div>}
+    {transferTasksView}
+    <div style={filesStyles.empty}>{t("请连接服务器")}</div>
+  </div>;
+
   return (
     <div style={filesStyles.root}>
       {lastSave && <div style={filesStyles.compatNotice}>
@@ -712,6 +805,7 @@ export function SshFiles({ api, connectionId, onCd, initialPath = "/" }) {
             void upload(files);
           }}
         /></label>
+        {transferButton}
         <button onClick={() => setSearchOpen(!searchOpen)} style={filesStyles.btn} title={t("递归搜索文件名")}>{t("搜索")}</button>
         <button onClick={() => load(cwd)} disabled={busy} style={filesStyles.btn} title={t("刷新")}>↻</button>
       </div>
@@ -754,18 +848,6 @@ export function SshFiles({ api, connectionId, onCd, initialPath = "/" }) {
       )}
 
       {error && <div style={filesStyles.error}>{error}</div>}
-      {typeof globalThis.showSaveFilePicker === "function" && <div style={filesStyles.compatNotice}>
-        <label><input type="checkbox" checked={persistDownloads} onChange={(event) => setPersistDownloads(event.target.checked)} /> {t("允许下载跨重启续传")}</label>
-        {(persistDownloads || checkpoints.length > 0) && <div>{t("未完成的文件会以明文保存在此浏览器的本地存储中，占用磁盘空间；请在完成后或不再需要时清理。")}</div>}
-        {checkpoints.map((checkpoint) => <div key={checkpoint.id} style={filesStyles.inlineForm}>
-          <span title={checkpoint.path}>{checkpoint.path} · {formatSize(checkpoint.offset)} / {formatSize(checkpoint.total)}</span>
-          <button type="button" style={filesStyles.btnTiny} onClick={() => { void resumeCheckpoint(checkpoint); }}>{t("续传")}</button>
-          <button type="button" style={filesStyles.btnTiny} onClick={() => {
-            if (!globalThis.confirm?.(t("删除本地未完成的下载？"))) return;
-            void withDownloadLock(checkpoint.id, () => deleteDownloadCheckpoint(checkpoint.id)).then(() => refreshCheckpoints()).catch((err) => setError(err.message));
-          }}>{t("清理")}</button>
-        </div>)}
-      </div>}
       {searchOpen && <div style={filesStyles.scpCard}>
         <div style={filesStyles.inlineForm}>
           <input value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} onKeyDown={(e) => e.key === "Enter" && runSearch()} placeholder={t("搜索当前目录下的文件名")} style={filesStyles.input} />
@@ -778,28 +860,7 @@ export function SshFiles({ api, connectionId, onCd, initialPath = "/" }) {
           <div style={{ maxHeight: 150, overflowY: "auto" }}>{searchState.results.map((item) => <button key={item.path} style={{ ...filesStyles.favoritePath, display: "block", maxWidth: "100%" }} title={item.path} onClick={() => { load(item.isDirectory ? item.path : dirnameOf(item.path)); setSearchOpen(false); }}>{item.path}</button>)}</div>
         </div>}
       </div>}
-      {agentTasks.length > 0 && <div style={{ ...filesStyles.scpCard, maxHeight: 180, overflowY: "auto" }}>
-        <div style={filesStyles.inlineForm}><strong>{t("AI 上传任务")}</strong></div>
-        {agentTasks.map((task) => <div key={task.id} style={filesStyles.uploadProgress} role="status">
-          <span title={task.id}>{task.source.split(/[\\/]/).pop()} → {task.target} · {task.status === "running" ? t("进行中") : task.status === "done" ? t("已完成") : task.status === "cancelled" ? t("已取消") : t("失败")} {task.error}</span>
-          {task.status === "running" && <progress value={task.sent} max={Math.max(task.total, 1)} />}
-          {task.status === "running" && <button style={filesStyles.btnTiny} onClick={() => { void api.sftpTransferCancel(connectionId, task.id).catch((err) => setError(err.message)); }}>{t("取消")}</button>}
-          {(task.status === "failed" || task.status === "cancelled") && <span>{t("可使用任务 ID 续传")}：{task.id}</span>}
-          {(task.status === "failed" || task.status === "cancelled") && typeof api.sftpTransferDiscard === "function" && <button style={filesStyles.btnTiny} onClick={() => { void api.sftpTransferDiscard(connectionId, task.id).then(() => setAgentTasks((items) => items.filter((item) => item.id !== task.id))).catch((err) => setError(err.message)); }}>{t("清理残留")}</button>}
-        </div>)}
-      </div>}
-      {tasks.length > 0 && <div style={{ ...filesStyles.scpCard, maxHeight: 180, overflowY: "auto" }}>
-        <div style={filesStyles.inlineForm}><strong>{t("传输任务")}</strong><button style={filesStyles.btnTiny} onClick={() => setTasks((items) => items.filter((item) => item.status === "running"))}>{t("清除已结束")}</button></div>
-        {tasks.map((task) => <div key={task.id} style={filesStyles.uploadProgress} role="status">
-          <span>{task.kind === "upload" ? t("上传") : t("下载")} · {task.name} · {task.status === "running" ? (task.resuming ? t("正在验证并续传…") : task.verifying ? t("正在计算远端校验值…") : task.writing ? t("远端写入中") : t("进行中")) : task.status === "done" ? t("已完成") : task.status === "cancelled" ? t("已取消") : t("失败")} {task.skipped > 0 && t(`已跳过 ${task.skipped} 个文件`)} {task.error || ""}</span>
-          {task.status === "running" && !task.verifying && !task.resuming && task.kind === "download" && task.speed > 0 && <span>{formatSize(task.sent)}{task.total != null ? ` / ${formatSize(task.total)}` : ""} · {formatSize(task.speed)}/s{task.total != null && task.sent < task.total ? ` · ${t("剩余约")} ${Math.ceil((task.total - task.sent) / task.speed)}s` : ""}</span>}
-          {task.status === "running" && (task.verifying || task.resuming
-            ? <><progress aria-label={t("正在计算远端校验值…")} value={task.verification?.total > 0 ? Math.min(task.verification.bytes, task.verification.total) : undefined} max={task.verification?.total || 1} />
-              {task.verification?.total > 0 && <span>{formatSize(task.verification.bytes)} / {formatSize(task.verification.total)}</span>}</>
-            : task.total != null && <progress value={task.sent} max={Math.max(task.total, 1)} />)}
-          {task.status === "running" && task.cancellable && <button style={filesStyles.btnTiny} onClick={() => controllers.current.get(task.id)?.abort()}>{t("取消")}</button>}
-        </div>)}
-      </div>}
+      {transferTasksView}
 
       {renaming && selected && (
         <div style={filesStyles.inlineForm}>

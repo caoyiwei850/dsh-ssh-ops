@@ -36,12 +36,14 @@ const bodyStyles = {
   }
 };
 
-export function SshSidebarBody({ api, credentials, useTabInfo }) {
-  // The seat always injects useTabInfo; the branch keeps the body renderable in
-  // a host that registers the tab type without it.
+export function SshSidebarBody({ api, credentials, useTabInfo, mountedConversation }) {
+  const mountedId = React.useSyncExternalStore(
+    React.useCallback((callback) => mountedConversation?.subscribe?.(callback) ?? emptySubscribe(), [mountedConversation]),
+    React.useCallback(() => mountedConversation?.getSnapshot?.(), [mountedConversation])
+  );
   return useTabInfo === undefined
-    ? <div style={bodyStyles.root} data-dsh-ssh-ops-sidebar-body="true"><SshPanel api={api} credentials={credentials} /></div>
-    : <SidebarPaneBody api={api} credentials={credentials} useTabInfo={useTabInfo} />;
+    ? <div style={bodyStyles.root} data-dsh-ssh-ops-sidebar-body="true"><SshPanel api={api} credentials={credentials} conversationId={mountedId} /></div>
+    : <SidebarPaneBody api={api} credentials={credentials} useTabInfo={useTabInfo} mountedId={mountedId} />;
 }
 
 /**
@@ -51,13 +53,16 @@ export function SshSidebarBody({ api, credentials, useTabInfo }) {
  * signal reports the record disappearing, which is a different event from a
  * remount and is what releases the pane's connection references.
  */
-function SidebarPaneBody({ api, credentials, useTabInfo }) {
+const emptySubscribe = () => () => {};
+
+function SidebarPaneBody({ api, credentials, useTabInfo, mountedId }) {
   const tabInfo = useTabInfo();
   return (
     <div style={bodyStyles.root} data-dsh-ssh-ops-sidebar-body="true">
       <SshPanel
         api={api}
         credentials={credentials}
+        conversationId={tabInfo.tab.sessionId ?? mountedId}
         viewId={tabInfo.tab.id}
         viewSignal={tabInfo.tab.signal}
       />

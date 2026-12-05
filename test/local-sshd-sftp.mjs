@@ -50,6 +50,40 @@ const call = (target, method, ...args) => new Promise((resolve, reject) => {
 let client;
 try {
   await ready;
+  const diagnosticService = Object.create(SshOpsService.prototype);
+  diagnosticService.connections = new Map();
+  diagnosticService.activeConnectionId = "existing";
+  diagnosticService.ctx = { logger: { warn() {} } };
+  let hostKeyMode = "accept-new";
+  let proxyJump = [];
+  let password = "test123";
+  diagnosticService.requireProfileTable = () => new Map([
+    ["fixture", { name: "SSH fixture", host: "127.0.0.1", port, username: "test", authKind: "password", hostKeyMode, proxyJump }],
+    ["hop", { name: "Jump fixture", host: "127.0.0.1", port, username: "test", authKind: "password" }]
+  ]);
+  diagnosticService.resolveCredentialAuth = async () => ({ kind: "password", password });
+  let savedFingerprints = 0;
+  diagnosticService.knownHosts = { get: () => undefined, record: async () => { ++savedFingerprints; } };
+  const report = (await diagnosticService.profileDiagnose({ profileId: "fixture" })).value;
+  const stages = Object.fromEntries(report.stages.map((item) => [item.stage, item.status]));
+  assert.deepEqual(stages, { configuration: "ok", jump: "not-run", network: "ok", fingerprint: "unrecorded", handshake: "ok", authentication: "ok", terminal: "ok", sftp: "ok" });
+  password = "bad-password-do-not-copy";
+  const failed = (await diagnosticService.profileDiagnose({ profileId: "fixture" })).value;
+  assert.ok(failed.stages.some((item) => item.stage === "authentication" && item.status === "failed"));
+  assert.doesNotMatch(JSON.stringify(failed), /bad-password|127\.0\.0\.1/);
+  hostKeyMode = "verify";
+  const strict = (await diagnosticService.profileDiagnose({ profileId: "fixture" })).value;
+  assert.ok(strict.stages.some((item) => item.stage === "fingerprint" && item.code === "host-key-unseen"));
+  hostKeyMode = "accept-new";
+  password = "test123";
+  proxyJump = [{ profileId: "hop" }];
+  const jumped = (await diagnosticService.profileDiagnose({ profileId: "fixture" })).value;
+  assert.ok(jumped.stages.some((item) => item.stage === "jump" && item.status === "ok"));
+  assert.ok(jumped.stages.some((item) => item.stage === "sftp" && item.status === "ok"));
+  assert.equal(savedFingerprints, 0, "diagnostics never add trust records");
+  assert.equal(diagnosticService.activeConnectionId, "existing");
+  assert.equal(diagnosticService.connections.size, 0, "probe connections never enter the live inventory");
+
   client = new Client();
   await new Promise((resolve, reject) => {
     client.on("ready", resolve);

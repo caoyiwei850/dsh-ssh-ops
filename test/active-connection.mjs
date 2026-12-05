@@ -3,7 +3,8 @@
 // hand the agent that pane" gesture has to be able to move that binding — and a
 // failed move must never silently leave the agent pointing at nothing.
 import assert from "node:assert/strict";
-import SshOpsService from "../src/index.js";
+import SshOpsService, { settingsDomainSpec } from "../src/index.js";
+import { defineConversationTool } from "../src/tools/conversation.js";
 
 function connection(id, overrides = {}) {
   return { id, host: "10.0.0.5", port: 22, username: "root", dead: false, closing: false, connecting: false, sessions: new Set(), ...overrides };
@@ -70,6 +71,47 @@ function makeService(records) {
   assert.equal(record.dead, false);
   assert.equal(record.closing, false);
   assert.equal(service.connections.size, 1, "selection never creates or drops a transport");
+}
+
+{
+  const links = [["test", connection("test")], ["prod", connection("prod")], ["elsewhere", connection("elsewhere")]];
+  const service = makeService(links);
+  let saved = {};
+  const table = {
+    get: () => saved,
+    update: async (_id, write) => {
+      saved = settingsDomainSpec.tables.settings.valueSchema.parse(write(saved));
+      return saved;
+    }
+  };
+  service.settingsTable = table;
+  assert.equal((await service.selectConnection({ conversationId: "a", connectionId: "test" })).ok, true);
+  assert.equal((await service.selectConnection({ conversationId: "b", connectionId: "prod" })).ok, true);
+  await service.selectConnection({ connectionId: "elsewhere" });
+  const tool = defineConversationTool({
+    name: "test_pinned_target",
+    description: "Test conversation-bound routing",
+    parameters: {},
+    output: { schema: { type: "string" }, render: () => [] },
+    async execute() {
+      await Promise.resolve();
+      const selected = service.resolveConnection(undefined);
+      return selected.ok ? selected.connectionId : selected.error.code;
+    }
+  });
+  const execution = (id) => ({ agent: { session: { id } } });
+  assert.deepEqual(await Promise.all([tool.execute({}, execution("a")), tool.execute({}, execution("b")), tool.execute({}, execution("c"))]), ["test", "prod", "elsewhere"]);
+  assert.equal(service.resolveConnection("prod", "a").error.code, "conversation-target-mismatch");
+  assert.equal((await service.list({ conversationId: "b" })).value.pinnedConnectionId, "prod");
+  service.connections.delete("test");
+  assert.equal(await tool.execute({}, execution("a")), "conversation-target-offline");
+  const restarted = makeService(links.filter(([id]) => id !== "test"));
+  restarted.settingsTable = table;
+  assert.equal(restarted.resolveConnection(undefined, "a").error.code, "conversation-target-offline",
+    "a restart does not replace a stale pin with some other connection");
+  assert.equal((await service.selectConnection({ conversationId: "a", connectionId: null })).ok, true);
+  assert.equal(await tool.execute({}, execution("a")), "elsewhere");
+  assert.equal(await tool.execute({}, execution("b")), "prod");
 }
 
 console.log("active connection: click-to-bind semantics passed");

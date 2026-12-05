@@ -1,10 +1,10 @@
 /**
  * Agent tools for SSH port forwarding.
  */
-import { defineTool } from "@deepseek-ai/dsh-tools";
+import { defineConversationTool } from "./conversation.js";
 
 export function registerTunnelTools(ctx, service) {
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "tunnel_start",
     description: "Start SSH forwarding and return a tunnel_id. Local (default): bind_addr:bind_port on DSH to remote_host:remote_port from the server. Remote: server listens on remote_host:remote_port and forwards to target_host:target_port on DSH. Dynamic: local SOCKS5 on bind_addr:bind_port, with destinations reached from the server.",
     parameters: {
@@ -87,7 +87,7 @@ export function registerTunnelTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "tunnel_list",
     description: "List active forwards on the active or specified SSH connection.",
     parameters: {
@@ -135,7 +135,7 @@ export function registerTunnelTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "tunnel_stop",
     description: "Stop a forward by tunnel_id from tunnel_list or tunnel_start.",
     parameters: {

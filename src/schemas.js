@@ -1,3 +1,4 @@
+import { diagnosticStages } from "./connection-diagnostics.js";
 /**
  * Zod schemas for the dsh-ssh-ops wire contract. Bundled into both faces:
  * the host typert manifest validates incoming args and outgoing results, and
@@ -112,7 +113,8 @@ export const connectResultSchema = resultSchema(
 
 // ── list ────────────────────────────────────────────────────────────────────
 
-export const listRequestSchema = z.object({});
+const conversationIdSchema = z.string().min(1).max(256);
+export const listRequestSchema = z.object({ conversationId: conversationIdSchema.optional() });
 
 export const connectionInfoSchema = z.object({
   connectionId: z.string(),
@@ -143,6 +145,7 @@ export const listResultSchema = resultSchema(
   z.object({
     connections: z.array(connectionInfoSchema),
     activeConnectionId: z.string().nullable(),
+    pinnedConnectionId: z.string().optional(),
     // Present only while the operator's AI-auto-connect switch is on.
     resources: z.array(savedResourceInfoSchema).optional()
   })
@@ -407,6 +410,15 @@ export const profileConnectRequestSchema = z.object({
   proxyJumpProfileIds: z.array(profileIdSchema).max(8).optional()
 });
 export const profileConnectResultSchema = connectResultSchema;
+export const profileDiagnoseRequestSchema = z.object({ profileId: profileIdSchema });
+export const profileDiagnoseResultSchema = resultSchema(z.object({
+  stages: z.array(z.object({
+    stage: z.enum(diagnosticStages),
+    status: z.enum(["ok", "failed", "not-run", "unrecorded"]),
+    elapsedMs: z.number().int().nonnegative(),
+    code: z.string().optional()
+  }))
+}));
 
 export const cancelProfileConnectRequestSchema = z.object({ profileId: profileIdSchema.optional() });
 export const cancelProfileConnectResultSchema = z.object({ cancelled: z.number().int().min(0) });
@@ -426,8 +438,9 @@ export const groupDeleteResultSchema = resultSchema(z.object({ deleted: z.boolea
 // ── select the connection the agent operates on ─────────────────────────────
 
 export const selectConnectionRequestSchema = z.object({
-  connectionId: z.string().min(1)
-});
+  connectionId: z.string().min(1).nullable(),
+  conversationId: conversationIdSchema.optional()
+}).refine(({ connectionId, conversationId }) => connectionId !== null || conversationId !== undefined);
 
 export const selectConnectionResultSchema = resultSchema(z.object({
   activeConnectionId: z.string().nullable()
@@ -672,12 +685,14 @@ export const sftpRenameResultSchema = resultSchema(
   z.object({ from: z.string(), to: z.string() })
 );
 
-export const sftpTransferListRequestSchema = z.object({ connectionId: z.string().min(1) });
+export const sftpTransferListRequestSchema = z.object({ connectionId: z.string().min(1).optional() });
 export const sftpTransferListResultSchema = resultSchema(z.object({ transfers: z.array(z.object({
-  id: z.string(), connectionId: z.string(), source: z.string(), target: z.string(),
+  id: z.string(), connectionId: z.string().nullable(), server: z.string().optional(), source: z.string(), target: z.string(),
   status: z.enum(["running", "done", "failed", "cancelled"]), total: z.number(), sent: z.number(), error: z.string()
 })) }));
 export const sftpTransferCancelRequestSchema = z.object({ connectionId: z.string().min(1), id: z.string().min(1) });
+export const sftpTransferResumeRequestSchema = sftpTransferCancelRequestSchema;
+export const sftpTransferResumeResultSchema = resultSchema(z.object({ taskId: z.string() }));
 export const sftpTransferCancelResultSchema = resultSchema(z.object({ cancelled: z.boolean() }));
 export const sftpTransferDiscardResultSchema = resultSchema(z.object({ discarded: z.boolean() }));
 

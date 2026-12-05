@@ -4,7 +4,7 @@
  * and only an operator "allow" lets the body run — as a reversible move to the
  * server trash (see src/trash.js) whenever the path is a simple literal.
  */
-import { defineTool } from "@deepseek-ai/dsh-tools";
+import { defineConversationTool, toolConversationId } from "./conversation.js";
 import { shellQuote } from "../safety.js";
 import { buildTrashCommand, parseSimpleDeleteCommand } from "../trash.js";
 import { t } from "../i18n/core.js";
@@ -40,7 +40,7 @@ export function registerSftpTools(ctx, service) {
       } catch {
         return typeof next === "function" ? next() : undefined; // bad path: let the tool report the honest error
       }
-      const selected = service.resolveConnection(preview.connectionId);
+      const selected = service.resolveConnection(preview.connectionId, toolConversationId(execution));
       if (!selected.ok) return { kind: "deny", reason: selected.error.message };
       const connectionId = selected.connectionId;
       const host = selected.connection?.host ?? connectionId;
@@ -60,7 +60,7 @@ export function registerSftpTools(ctx, service) {
     })();
   });
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "sftp_list",
     description: "List remote directory entries with sizes and modification times.",
     parameters: {
@@ -96,7 +96,7 @@ export function registerSftpTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "sftp_read",
     description: "Read a remote file. The data field is base64; decode it to inspect text.",
     parameters: {
@@ -129,7 +129,7 @@ export function registerSftpTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "sftp_write",
     description: "Create or overwrite a remote file with text.",
     parameters: {
@@ -158,7 +158,7 @@ export function registerSftpTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "sftp_mkdir",
     description: "Create a remote directory.",
     parameters: {
@@ -177,7 +177,7 @@ export function registerSftpTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "sftp_delete",
     description: "Delete a remote file or directory after operator approval. A simple literal path moves to server trash; otherwise deletion is permanent. Rejection leaves files intact. Never retry or bypass rejection.",
     parameters: {
@@ -226,7 +226,7 @@ export function registerSftpTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "sftp_rename",
     description: "Rename or move a remote file or directory.",
     parameters: {
@@ -247,7 +247,7 @@ export function registerSftpTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "sftp_upload_file",
     description: "Upload one local file. Resume a failed or cancelled upload by task ID on the same server. Verifies source and remote prefix before resuming. Replaces the destination only on completion.",
     parameters: {
@@ -271,7 +271,7 @@ export function registerSftpTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "sftp_upload_dir",
     description: "Upload a directory tree, creating remote directories. Small files transfer in parallel, large files serially. Reports individual failures and continues.",
     parameters: {
@@ -313,7 +313,7 @@ export function registerSftpTools(ctx, service) {
     }
   }));
 
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineConversationTool({
     name: "sftp_download_dir",
     description: "Download a directory tree, creating local directories. Small files transfer in parallel, large files serially. Reports individual failures and continues.",
     parameters: {

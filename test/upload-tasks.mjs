@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
 import { mkdtemp, writeFile, rm, readFile, stat } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { EventEmitter } from "node:events";
@@ -58,6 +59,39 @@ test("failed upload preserves target and verified resume completes it", async ()
     assert.equal(resumed.value.resumed, true);
     assert.deepEqual(sftp.files.get("/dest"), bytes);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("transfer center lists offline uploads and resumes only on the original connection", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dsh-transfer-center-"));
+  const source = join(dir, "source.bin");
+  const bytes = Buffer.alloc(256 * 1024, 19);
+  const sftp = fakeSftp();
+  const service = setup(sftp);
+  const original = service.connections.get("c1");
+  try {
+    await writeFile(source, bytes);
+    await service.sftpUploadLocalFile({ localPath: source, remotePath: "/dest" });
+    service.connections.clear();
+    const offline = await service.sftpTransferList({});
+    sftpTransferListResultSchema.parse(offline);
+    const [task] = offline.value.transfers;
+    assert.equal(task.connectionId, null);
+    assert.equal(task.source, "source.bin");
+    assert.match(task.server, /operator@example:22/);
+    const other = { ...original, id: "other", host: "other" };
+    service.connections.set("other", other);
+    service.resolveConnection = (id) => ({ ok: true, connectionId: id, connection: service.connections.get(id) });
+    assert.equal((await service.sftpTransferResume({ connectionId: "other", id: task.id })).ok, false);
+    service.connections.set("c1", original);
+    const started = await service.sftpTransferResume({ connectionId: "c1", id: task.id });
+    assert.deepEqual(started.value, { taskId: task.id });
+    assert.equal((await service.sftpTransferResume({ connectionId: "c1", id: task.id })).ok, false);
+    for (let retry = 0; retry < 100 && service.resumingUploads.size; retry++) await sleep(10);
+    assert.equal(service.resumingUploads.size, 0);
+    assert.deepEqual(sftp.files.get("/dest"), bytes);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("resume refuses a modified source or remote prefix", async () => {

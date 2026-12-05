@@ -10,15 +10,15 @@ async function rootDirectory() {
   return (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY, { create: true });
 }
 
-export async function listDownloadCheckpoints(identity) {
-  if (!identity) return [];
+export async function listDownloadCheckpoints(identity, { all = false } = {}) {
+  if (!all && !identity) return [];
   const root = await rootDirectory();
   const result = [];
   for await (const [id, entry] of root.entries()) {
     if (entry.kind !== "directory" || !/^[0-9a-f-]{36}$/i.test(id)) continue;
     try {
       const meta = JSON.parse(await (await (await entry.getFileHandle("meta.json")).getFile()).text());
-      if (meta.identity !== identity || typeof meta.path !== "string" || !/^[0-9a-f]{64}$/.test(meta.digest) || !Number.isSafeInteger(meta.total) || meta.total < 0) continue;
+      if (typeof meta.identity !== "string" || (!all && meta.identity !== identity) || typeof meta.path !== "string" || !/^[0-9a-f]{64}$/.test(meta.digest) || !Number.isSafeInteger(meta.total) || meta.total < 0) continue;
       const data = await (await entry.getFileHandle("data")).getFile();
       if (data.size <= meta.total) result.push({ id, ...meta, offset: data.size });
     } catch { /* Incomplete metadata stays untouched for manual cleanup. */ }

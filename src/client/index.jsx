@@ -237,7 +237,7 @@ function applySidebarRegistrations(ctx, { api, hostT }) {
           name: "sidebar.right.pane.tab",
           key: SSH_TAB_ID,
           locale: NS,
-          inject: () => ({ api, credentials: ctx.remote?.credentials })
+          inject: () => ({ api, credentials: ctx.remote?.credentials, mountedConversation: ctx.sidebarRight.mounted })
         },
         SshSidebarBody
       )

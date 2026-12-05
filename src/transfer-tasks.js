@@ -103,7 +103,7 @@ export class TransferTasks {
     for (const task of completed.slice(0, Math.max(0, completed.length - 50))) this.entries.delete(task.id);
   }
   list(connectionId) {
-    return [...this.entries.values()].filter((task) => task.connectionId === connectionId).reverse().map(({ id, connectionId, source, target, status, total, sent, error }) => ({ id, connectionId, source, target, status, total, sent, error }));
+    return [...this.entries.values()].filter((task) => connectionId === undefined || task.connectionId === connectionId).reverse().map(({ id, connectionId, source, target, status, total, sent, error }) => ({ id, connectionId, source, target, status, total, sent, error }));
   }
   cancel(id, connectionId) {
     const task = this.entries.get(id);

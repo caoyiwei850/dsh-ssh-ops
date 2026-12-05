@@ -77,6 +77,7 @@ test("a cold start attaches only the visible pane's terminal", async () => {
     // sessions were asked for, not about output.
     const attached = [];
     const writes = [];
+    const pins = [];
     let completeFirstWrite;
     const firstWrite = new Promise((resolve) => { completeFirstWrite = resolve; });
     const api = {
@@ -95,12 +96,15 @@ test("a cold start attaches only the visible pane's terminal", async () => {
         return writes.length === 1 ? firstWrite : Promise.resolve();
       },
       execPolicyGet: async () => ({ policy: null }),
-      selectConnection: async () => ({})
+      selectConnection: async (input) => {
+        if (typeof input === "object") pins.push(input);
+        return {};
+      }
     };
 
     await act(async () => {
       root = createRoot(document.getElementById("root"));
-      root.render(React.createElement(SshPanel, { api, credentials: undefined }));
+      root.render(React.createElement(SshPanel, { api, credentials: undefined, conversationId: "chat-a" }));
     });
     // refreshConnections() resolves on a microtask; adoption follows it.
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
@@ -127,6 +131,13 @@ test("a cold start attaches only the visible pane's terminal", async () => {
     assert.equal(attached.length, 2, "the newly selected server attaches on demand");
     assert.deepEqual(attached, ["s1", "s2"]);
     assert.equal(document.querySelectorAll(".xterm").length, 1, "the previous pane's terminal is unmounted, not duplicated");
+    const button = (name) => [...document.querySelectorAll("button")].find((item) => item.textContent === name);
+    await act(async () => button("将当前服务器固定到对话").click());
+    assert.deepEqual(pins, [{ connectionId: "c2", conversationId: "chat-a" }]);
+    await act(async () => button("one").click());
+    assert.match(document.body.textContent, /此对话的 Agent 目标：two/);
+    await act(async () => button("取消固定目标").click());
+    assert.deepEqual(pins.at(-1), { connectionId: null, conversationId: "chat-a" });
   } finally {
     if (root) await act(async () => root.unmount());
     dom.window.close();

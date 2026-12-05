@@ -173,6 +173,12 @@ In hosts with native composer references, type `@` to search saved SSH servers b
 
 To avoid transferring a large file twice, enable remote SHA-256 under **Settings → SSH Resources → Edit Server → Advanced Options → Download Verification**. Enable this only when SSH commands and SFTP for the account see the same files at the same paths. The server returns a digest and the file travels over SFTP once. If remote hashing is unavailable, verification falls back to SFTP.
 
+### Conversation targets, connection diagnostics, and transfers
+
+- Select a server in the SSH terminal and choose **Pin current server to conversation**. The pin survives a page reload and host restart. If the connection goes offline, SSH tools ask you to pick a target again.
+- Select **Test connection** on a server card in **Settings → SSH Resources**. The report shows connection stages, timings, and error codes. The probe uses a temporary connection and leaves first-seen host keys unsaved.
+- Open **Files → Transfer tasks** to view browser uploads and downloads, agent uploads, and saved download checkpoints. Resume agent uploads after connecting to the original server. Downloads across restarts require a compatible browser and the persistent download option.
+
 ### Agent tools
 
 The plugin registers 41 agent tools by default. You can disable the database, port forwarding, and session log tool groups separately under **Settings → SSH Resources → Features**. Restart DSH to apply changes. Omit `connection_id` to use the active SSH terminal. DSH hosts that support on-demand loading offer database operations after a successful `db_connect` or `db_list_connections` call. Use the returned `db_connection_id` to query the database. In DSH 0.2.3-alpha.3 `run_code` mode, programs retain direct access to the database tools permitted by the host.
