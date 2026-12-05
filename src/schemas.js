@@ -114,7 +114,10 @@ export const connectResultSchema = resultSchema(
 // ── list ────────────────────────────────────────────────────────────────────
 
 const conversationIdSchema = z.string().min(1).max(256);
-export const listRequestSchema = z.object({ conversationId: conversationIdSchema.optional() });
+export const listRequestSchema = z.object({
+  conversationId: conversationIdSchema.optional(),
+  includeSidebarPreference: z.boolean().optional()
+});
 
 export const connectionInfoSchema = z.object({
   connectionId: z.string(),
@@ -147,7 +150,8 @@ export const listResultSchema = resultSchema(
     activeConnectionId: z.string().nullable(),
     pinnedConnectionId: z.string().optional(),
     // Present only while the operator's AI-auto-connect switch is on.
-    resources: z.array(savedResourceInfoSchema).optional()
+    resources: z.array(savedResourceInfoSchema).optional(),
+    autoRevealSidebar: z.boolean().optional()
   })
 );
 
@@ -167,7 +171,8 @@ export const featureSettingsSchema = z.object({
   showDatabase: z.boolean().optional(),
   showTunnels: z.boolean().optional(),
   showSnippets: z.boolean().optional(),
-  showLogs: z.boolean().optional()
+  showLogs: z.boolean().optional(),
+  autoRevealSidebar: z.boolean().optional()
 });
 export const agentSettingsResultSchema = resultSchema(z.object({
   agentAutoConnect: z.boolean(),

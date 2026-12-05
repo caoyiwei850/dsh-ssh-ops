@@ -143,13 +143,13 @@ const idleSnapshot = viewSession("tab-left");
 requestPaneOpen("x");
 assert.notEqual(paneOpenRequestsRevision(), revisionBefore, "queuing advances the revision panes subscribe to");
 assert.equal(viewSession("tab-left"), idleSnapshot, "queuing alone does not touch a view snapshot");
-assert.deepEqual(claimPendingOpens(), ["x"], "the first pane to render claims the connection");
+assert.deepEqual(claimPendingOpens(), [{ connectionId: "x", select: true }], "the first pane to render claims the connection");
 assert.deepEqual(claimPendingOpens(), [], "the queue is drained, so a second pane gets nothing");
 
 // Two queued connects both land, and the queue is per-request, not per-pane.
 requestPaneOpen("x");
 requestPaneOpen("y");
-assert.deepEqual(claimPendingOpens(), ["x", "y"]);
+assert.deepEqual(claimPendingOpens(), [{ connectionId: "x", select: true }, { connectionId: "y", select: true }]);
 assert.deepEqual(claimPendingOpens(), []);
 
 // Teardown must not leave a stale request that the next pane would adopt.
@@ -166,22 +166,37 @@ console.log("pane selection: split-pane visibility survives remount, new panes s
 // pane and reveal the SSH surface. Announcing is idempotent per connection id
 // for the page lifetime — the poll runs every couple of seconds.
 {
-  const { sshUiAnnounceAgentConnections } = await import("../src/client/store.js");
+  const { sshUiAnnounceAgentConnections, sshUiSetSurfaceOpener } = await import("../src/client/store.js");
   resetPaneSessions();
   const listed = [
     { connectionId: "agent-1", agentSession: true },
     { connectionId: "human-1" },
     { connectionId: "agent-2", agentSession: true }
   ];
-  assert.equal(sshUiAnnounceAgentConnections(listed), true, "fresh agent connections announce");
-  assert.deepEqual(claimPendingOpens(), ["agent-1", "agent-2"], "only agent-opened connections are queued, humans never");
-  assert.equal(sshUiAnnounceAgentConnections(listed), false, "re-announcing the same connections is a no-op");
+  assert.equal(sshUiAnnounceAgentConnections(listed, true), true, "fresh agent connections announce");
+  assert.deepEqual(claimPendingOpens(), [{ connectionId: "agent-1", select: true }, { connectionId: "agent-2", select: true }], "only agent-opened connections are queued, humans never");
+  assert.equal(sshUiAnnounceAgentConnections(listed, true), false, "re-announcing the same connections is a no-op");
   assert.deepEqual(claimPendingOpens(), [], "the dedupe did not re-queue anything");
-  assert.equal(sshUiAnnounceAgentConnections([{ connectionId: "agent-1", agentSession: true }]), false, "per-connection memory survives later polls");
-  assert.equal(sshUiAnnounceAgentConnections([{ connectionId: "agent-1", agentRevealId: "request-1" }]), true, "a saved-resource request reopens an existing human session");
-  assert.deepEqual(claimPendingOpens(), ["agent-1"]);
-  assert.equal(sshUiAnnounceAgentConnections([{ connectionId: "agent-1", agentRevealId: "request-1" }]), false, "the same request is not replayed each poll");
-  assert.equal(sshUiAnnounceAgentConnections([{ connectionId: "agent-1", agentRevealId: "request-2" }]), true, "a later request can reopen a closed pane");
-  assert.deepEqual(claimPendingOpens(), ["agent-1"]);
+  assert.equal(sshUiAnnounceAgentConnections([{ connectionId: "agent-1", agentSession: true }], true), false, "per-connection memory survives later polls");
+  assert.equal(sshUiAnnounceAgentConnections([{ connectionId: "agent-1", agentRevealId: "request-1" }], true), true, "a saved-resource request reopens an existing human session");
+  assert.deepEqual(claimPendingOpens(), [{ connectionId: "agent-1", select: true }]);
+  assert.equal(sshUiAnnounceAgentConnections([{ connectionId: "agent-1", agentRevealId: "request-1" }], true), false, "the same request is not replayed each poll");
+  assert.equal(sshUiAnnounceAgentConnections([{ connectionId: "agent-1", agentRevealId: "request-2" }], true), true, "a later request can reopen a closed pane");
+  assert.deepEqual(claimPendingOpens(), [{ connectionId: "agent-1", select: true }]);
+  let reveals = 0;
+  sshUiSetSurfaceOpener(() => { reveals++; });
+  const silent = [{ connectionId: "agent-3", agentRevealId: "request-3" }];
+  assert.equal(sshUiAnnounceAgentConnections(silent, false), true);
+  assert.equal(reveals, 0, "silent requests do not open or focus the sidebar");
+  openInView("visible", "human-1");
+  for (const { connectionId, select } of claimPendingOpens()) openInView("visible", connectionId, select);
+  assert.deepEqual(viewSession("visible"), {
+    connectionIds: ["human-1", "agent-3"],
+    activeConnectionId: "human-1"
+  }, "a silently added connection can be selected without interrupting the current terminal");
+  selectInView("visible", "agent-3");
+  assert.equal(viewSession("visible").activeConnectionId, "agent-3");
+  assert.equal(sshUiAnnounceAgentConnections(silent, true), false, "turning on auto-reveal does not replay requests");
+  sshUiSetSurfaceOpener(null);
   resetPaneSessions();
 }

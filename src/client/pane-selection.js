@@ -97,18 +97,18 @@ export function anyViewShowsConnections() {
   return false;
 }
 
-/** Show `connectionId` in this view and select it. */
-export function openInView(viewId, connectionId) {
+/** Show `connectionId` in this view, optionally keeping the current selection. */
+export function openInView(viewId, connectionId, select = true) {
   const view = viewSession(viewId);
   if (view.connectionIds.includes(connectionId)) {
-    if (view.activeConnectionId === connectionId) return;
+    if (!select || view.activeConnectionId === connectionId) return;
     setView(viewId, { ...view, activeConnectionId: connectionId });
     return;
   }
   addReference(viewId, connectionId);
   setView(viewId, {
     connectionIds: [...view.connectionIds, connectionId],
-    activeConnectionId: connectionId
+    activeConnectionId: select ? connectionId : view.activeConnectionId ?? connectionId
   });
 }
 
@@ -202,8 +202,8 @@ const pendingOpens = [];
 let pendingRevision = 0;
 
 /** Queue one connection for whichever pane renders next. */
-export function requestPaneOpen(connectionId) {
-  pendingOpens.push(connectionId);
+export function requestPaneOpen(connectionId, select = true) {
+  pendingOpens.push({ connectionId, select });
   pendingRevision += 1;
   emit();
 }

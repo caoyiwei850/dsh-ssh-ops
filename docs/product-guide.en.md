@@ -123,7 +123,7 @@ Talk to it in plain language in the main conversation:
 
 The AI sends commands to the currently connected server, and **the commands and their output appear live in the right-side terminal**, with exit code, duration, and working directory reported back. You can take over manually in the terminal at any time.
 
-> ⚠️ **The AI cannot see your saved assets by default**: it cannot enumerate saved servers or connect to them with stored credentials. To let it connect to a saved server by name, turn on **Settings → SSH Resources → AI command execution policy → AI auto-connect** (every such connection opens a terminal in the right panel, always visible to the operator).
+> ⚠️ **The AI cannot see your saved assets by default**: it cannot enumerate saved servers or connect to them with stored credentials. To let it connect to a saved server by name, turn on **Settings → SSH Resources → AI command execution policy → AI auto-connect**. The right-side terminal opens by default. Disable automatic terminal reveal on the same page to inspect connections manually from the conversation header.
 
 ### Step 4: Manage files
 
@@ -183,7 +183,7 @@ Under **Settings → SSH resources → edit a resource → Advanced** (right bel
 - In that workspace the AI's `sftp_*` calls **default to that remote directory** — relative paths resolve against it (a session sitting in a subdirectory maps to the same depth), the bound server is the default so no `connection_id` is needed, and anything outside the root is refused.
 - The conversation states that the workspace's files live remotely, so the AI stops treating the (essentially empty) local directory as the project.
 - **No retyping the path**: if this server has a default project directory, the path field offers it as a one-click line right below (`Use the default project directory: /…`). The two fields stay separate on purpose — the project directory decides where *your* "open project" terminal and file tab start, the binding only decides where the AI's `sftp_*` lands — so this just removes the duplicate entry. The line hides itself once the field already matches.
-- You may enable "auto-connect on file operations", still gated by the settings switch that allows the AI to connect saved servers; an auto-connected machine is opened in the right-side panel so you always see which server is in play.
+- You may enable "auto-connect on file operations", still gated by the settings switch that allows the AI to connect saved servers; auto-connected servers are available in the right-side SSH terminal.
 
 **Boundary (important)**: this is not a remote mount. DSH's native `read`/`write`/`edit`/`glob`/`grep` and local bash still run on your own machine — the host mounts exactly one filesystem backend and this plugin does not touch it. Remote reads and writes go through `sftp_*` or `ssh_exec`; `@` completion stays local too. Binding is the **operator's** decision: only the panel can change it, and the AI has no tool for it.
 

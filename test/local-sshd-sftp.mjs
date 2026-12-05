@@ -112,6 +112,19 @@ try {
   try {
     const endpoint = `http://127.0.0.1:${web.address().port}/ssh-ops/stream/file?connectionId=local-ssh&path=%2Fpipeline-source.bin&verify=sha256`;
     assert.equal((await fetch(endpoint)).status, 401, "download requires host authentication");
+    const peerWeb = createServer((req, res) => service.handleStreamRoute(req, res, {},
+      req.headers["x-test-auth"] === "yes" ? { signal: new AbortController().signal } : undefined));
+    await new Promise((resolve) => peerWeb.listen(0, "127.0.0.1", resolve));
+    try {
+      const peerEndpoint = new URL(endpoint);
+      peerEndpoint.port = peerWeb.address().port;
+      assert.equal((await fetch(peerEndpoint)).status, 401, "missing legacy guard cannot make a stream public");
+      const peerDownload = await fetch(peerEndpoint, { headers: { "x-test-auth": "yes" } });
+      assert.equal(peerDownload.status, 200, "new hosts pass an authenticated peer");
+      assert.deepEqual(Buffer.from(await peerDownload.arrayBuffer()), payload);
+    } finally {
+      await new Promise((resolve) => peerWeb.close(resolve));
+    }
     const response = await fetch(endpoint, { headers: { "x-test-auth": "yes" } });
     assert.equal(response.status, 200);
     assert.equal(Number(response.headers.get("content-length")), payload.length);

@@ -74,13 +74,13 @@ export function sshUiSetConnections(connections) {
  * a second server never appeared beside the first one. Connections whose list
  * metadata carries `agentRevealId` (a saved-resource request) or `agentSession`
  * (a live agent-opened session) are queued for
- * the pane (a new server tab beside the current ones) and the SSH surface is
- * revealed. Idempotent per request id for the page lifetime; after a page
- * reload a re-announcement dedupes into a plain selection pane-side.
+ * the pane. Existing sessions at startup and new requests with auto-reveal
+ * disabled are added without raising the sidebar or switching server tabs.
+ * Each request is handled once for the page lifetime.
  */
 const announcedAgentConnections = new Set();
 
-export function sshUiAnnounceAgentConnections(connections) {
+export function sshUiAnnounceAgentConnections(connections, reveal) {
   const fresh = [];
   for (const connection of connections) {
     if (connection?.agentRevealId === undefined && connection?.agentSession !== true) continue;
@@ -91,8 +91,8 @@ export function sshUiAnnounceAgentConnections(connections) {
     fresh.push(connection.connectionId);
   }
   if (fresh.length === 0) return false;
-  for (const connectionId of fresh) requestPaneOpen(connectionId);
-  sshUiRequestSurface();
+  for (const connectionId of fresh) requestPaneOpen(connectionId, reveal);
+  if (reveal) sshUiRequestSurface();
   return true;
 }
 

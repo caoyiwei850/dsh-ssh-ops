@@ -68,7 +68,7 @@ test("a cold start attaches only the visible pane's terminal", async () => {
     const { SshPanel } = createRequire(import.meta.url)(output);
     const { createRoot } = await import("react-dom/client");
 
-    const connections = [
+    let connections = [
       { connectionId: "c1", name: "one", host: "h1", port: 22, username: "root", connected: true, sessions: ["s1"] },
       { connectionId: "c2", name: "two", host: "h2", port: 22, username: "root", connected: true, sessions: ["s2"] },
       { connectionId: "c3", name: "three", host: "h3", port: 22, username: "root", connected: true, sessions: ["s3"] }
@@ -138,6 +138,14 @@ test("a cold start attaches only the visible pane's terminal", async () => {
     assert.match(document.body.textContent, /此对话的 Agent 目标：two/);
     await act(async () => button("取消固定目标").click());
     assert.deepEqual(pins.at(-1), { connectionId: null, conversationId: "chat-a" });
+    connections = [];
+    await act(async () => {
+      root.render(React.createElement(SshPanel, { key: "offline", api, conversationId: "chat-b" }));
+    });
+    assert.equal(button("文件").disabled, false, "the transfer center is reachable without a connection");
+    await act(async () => button("文件").click());
+    await act(async () => button("传输任务").click());
+    assert.match(document.querySelector('section[aria-label="传输任务"]').textContent, /暂无传输任务/);
   } finally {
     if (root) await act(async () => root.unmount());
     dom.window.close();

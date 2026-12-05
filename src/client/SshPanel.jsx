@@ -21,7 +21,7 @@ import { getDisplaySettings, subscribeDisplaySettings } from "./terminal-display
 import { terminalTheme, subscribeHostTheme, getHostTheme } from "./terminal-display/theme.js";
 import { isMacPlatform, runFind, searchResultLabel, searchShortcutLabel, searchShortcutMatches } from "./terminal-search.js";
 import { XTERM_CSS } from "./xterm-css.js";
-import { getSshUiSnapshot, useSshUi, sshUiSetActiveConnection, sshUiSetBusy, sshUiSetConnections, sshUiSetError, sshUiSetFeatures, sshUiAnnounceAgentConnections } from "./store.js";
+import { getSshUiSnapshot, useSshUi, sshUiSetActiveConnection, sshUiSetBusy, sshUiSetConnections, sshUiSetError, sshUiSetFeatures } from "./store.js";
 import { IconRobot16 } from "./IconRobot16.jsx";
 import { SshFiles } from "./SshFiles.jsx";
 import { SshTunnels } from "./SshTunnels.jsx";
@@ -942,9 +942,6 @@ async function refreshConnections(api) {
     const { connections, activeConnectionId } = await api.list();
     sshUiSetConnections(connections);
     sshUiSetActiveConnection(activeConnectionId ?? null);
-    // The panel's own poll is the fast path for agent-connected servers while
-    // the SSH surface is open; the plugin-root poll covers the closed case.
-    sshUiAnnounceAgentConnections(connections);
   } catch (error) {
     sshUiSetError(t(`无法刷新 SSH 连接列表：${error?.message ?? String(error)}`));
   }
@@ -1211,7 +1208,7 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
   // identity-stable and would not re-render for a queue-only change.
   const paneOpenRequests = useSyncExternalStore(subscribePaneSessions, paneOpenRequestsRevision);
   useEffect(() => {
-    for (const connectionId of claimPendingOpens()) openInView(viewId, connectionId);
+    for (const { connectionId, select } of claimPendingOpens()) openInView(viewId, connectionId, select);
   }, [paneOpenRequests, viewId]);
 
   // The host aborts this signal when the tab record disappears (or the plugin
@@ -1443,7 +1440,7 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
                 setTab("terminal");
               } else setTab(key);
             }}
-            disabled={!active && key !== "terminal" && key !== "snippets"}
+            disabled={!active && key === "tunnels"}
             style={{
               ...panelStyles.tab,
               ...(tab === key ? panelStyles.tabActive : {})
@@ -1940,7 +1937,7 @@ const panelStyles = {
   tab: {
     background: "transparent", border: "none", color: "var(--dsh-ssh-ops-muted, #8b93a1)",
     padding: "6px 12px", fontSize: 12, cursor: "pointer",
-    borderBottom: "2px solid transparent"
+    borderBottomWidth: 2, borderBottomStyle: "solid", borderBottomColor: "transparent"
   },
   tabActive: { color: "var(--dsh-ssh-ops-text, #d7dbe2)", borderBottomColor: "#2d6cdf" },
   emptyState: { margin: "auto", fontSize: 12, color: "var(--dsh-ssh-ops-muted, #8b93a1)", textAlign: "center" },

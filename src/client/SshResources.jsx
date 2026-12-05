@@ -1015,8 +1015,8 @@ export function SshResources({ api, credentials, pluginManager, openPluginManage
           </div>
         </section>
         <section style={styles.groupPanel}>
-          <h3 style={styles.sectionTitle}>{t("右侧 SSH 面板标签")}</h3>
-          <p style={styles.sectionHint}>{t("勾选要显示的标签，保存后立即生效。")}</p>
+          <h3 style={styles.sectionTitle}>{t("SSH 面板内的可选标签")}</h3>
+          <p style={styles.sectionHint}>{t("控制面板内显示的子标签。终端始终可用，保存后立即生效。")}</p>
           <div style={styles.settingRows}>
             {[
               ["showDatabase", t("数据库")],
@@ -1111,13 +1111,20 @@ export function SshResources({ api, credentials, pluginManager, openPluginManage
           )}
         </section>
         <section style={styles.groupPanel}>
-          <label style={{ ...styles.settingRow, padding: 0 }}>
+          <label style={styles.settingRow}>
             <span>
               <strong style={styles.sectionTitle}>{t("AI 自动连接")}</strong>
-              <small style={styles.settingDetail}>{t("允许 AI 按名称连接已保存的服务器，并在右侧打开终端。")}</small>
+              <small style={styles.settingDetail}>{t("允许 AI 按名称连接已保存的服务器。")}</small>
             </span>
             <input type="checkbox" checked={agentAutoConnect === true} disabled={agentAutoConnect === null || agentSaving} onChange={toggleAgentAutoConnect} style={styles.settingCheck} />
           </label>
+          {featureSettings?.features && <label style={styles.settingRow}>
+            <span>
+              <strong style={styles.sectionTitle}>{t("AI 连上服务器后打开右侧终端")}</strong>
+              <small style={styles.settingDetail}>{t("关闭后，右侧不会自动打开。AI 仍可连接，你可以从会话顶部手动打开「SSH 终端」。")}</small>
+            </span>
+            <input type="checkbox" checked={featureSettings.features.autoRevealSidebar !== false} disabled={featureSaving} onChange={(event) => saveFeature("autoRevealSidebar", event.target.checked)} style={styles.settingCheck} />
+          </label>}
         </section>
       </div>}
       {diagnosisProfile && <ConnectionDiagnostics api={api} profile={diagnosisProfile} onClose={() => setDiagnosisProfile(null)} styles={styles} />}

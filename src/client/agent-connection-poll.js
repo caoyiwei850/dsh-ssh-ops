@@ -2,18 +2,25 @@
 export function startAgentConnectionPoll(api, announce, timers = globalThis) {
   let stopped = false;
   let polling = false;
-  const timer = timers.setInterval(async () => {
+  let initialized = false;
+  const poll = async () => {
     if (stopped || polling) return;
     polling = true;
     try {
-      const listed = await api.list();
-      if (!stopped) announce(listed.connections);
+      const { connections, autoRevealSidebar = true } = await api.list({ includeSidebarPreference: true });
+      if (!stopped) {
+        // The first successful list restores existing sessions after a reload.
+        announce(connections, autoRevealSidebar && initialized);
+        initialized = true;
+      }
     } catch {
       // A temporarily unavailable host must not stop later polls.
     } finally {
       polling = false;
     }
-  }, 2500);
+  };
+  void poll();
+  const timer = timers.setInterval(poll, 2500);
   return () => {
     stopped = true;
     timers.clearInterval(timer);

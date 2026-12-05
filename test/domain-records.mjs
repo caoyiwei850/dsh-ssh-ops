@@ -216,6 +216,8 @@ function makeService({ credentials, dbProfiles }) {
   const start = async (registerDbAgentTools = true) => {
     const names = [];
     const service = Object.create(SshOpsService.prototype);
+    service.connections = new Map();
+    service.activeConnectionId = null;
     service.config = { registerDbAgentTools };
     service.ctx = {
       effect() {},
@@ -232,6 +234,10 @@ function makeService({ credentials, dbProfiles }) {
   assert.equal(first.names.filter((name) => name.startsWith("db_")).length, 15);
   assert.equal(first.names.filter((name) => name.startsWith("tunnel_")).length, 3);
   assert.equal(first.names.filter((name) => name.startsWith("ssh_session_log_")).length, 3);
+  assert.equal((await first.service.agentSettingsGet()).value.features.autoRevealSidebar, true);
+  const silent = await first.service.agentSettingsSave({ features: { autoRevealSidebar: false } });
+  assert.equal(silent.value.agentAutoConnect, false);
+  assert.equal(silent.value.toolRestartRequired, false);
   await first.service.agentSettingsSave({ agentAutoConnect: true });
   const changed = await first.service.agentSettingsSave({ features: { dbTools: false, showSnippets: false } });
   assert.equal(changed.value.agentAutoConnect, true);
@@ -245,6 +251,8 @@ function makeService({ credentials, dbProfiles }) {
   assert.equal(restarted.names.some((name) => /^(db_|tunnel_)/.test(name)), false);
   assert.ok(restarted.names.includes("ssh_exec"));
   assert.equal((await restarted.service.agentSettingsGet()).value.toolRestartRequired, false);
+  assert.equal((await restarted.service.list({ includeSidebarPreference: true })).value.autoRevealSidebar, false);
+  assert.equal((await restarted.service.list()).value.autoRevealSidebar, undefined);
   const hiddenLogs = await restarted.service.agentSettingsSave({ features: { showLogs: false } });
   assert.equal(hiddenLogs.value.features.showLogs, false);
   assert.equal(hiddenLogs.value.features.logTools, true);

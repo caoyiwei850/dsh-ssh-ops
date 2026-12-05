@@ -79,14 +79,6 @@ export async function apply(ctx) {
 
     const api = createSshApi(ctx);
 
-    // Agent-connected servers must surface even while the SSH tab is closed
-    // (issue #25 real-machine feedback): ssh_connect_profile opens transport +
-    // session host-side, and without a poll nobody reveals the tab — the user
-    // had to find the terminal by hand, and a second server never appeared
-    // beside the first. The plugin root is always mounted, so it owns the
-    // slow poll; the panel's own refresh is the fast path while it is open.
-    own(startAgentConnectionPoll(api, sshUiAnnounceAgentConnections));
-
     own(ctx.locale.register(NS, {
       zh: {
         serverMentionSection: "SSH 服务器", // i18n-ignore: host locale entry
@@ -268,6 +260,8 @@ function applySidebarRegistrations(ctx, { api, hostT }) {
         }
       )
     ));
+    // Watch for Agent connections even when the SSH pane is closed.
+    own(startAgentConnectionPoll(api, sshUiAnnounceAgentConnections));
     return () => {
       for (const dispose of disposers.reverse()) dispose();
     };

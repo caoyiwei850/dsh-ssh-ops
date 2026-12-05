@@ -576,14 +576,15 @@ export default class SshOpsService extends TypertRemoteService {
     // Streaming file routes (workbench S6 patch): reactive inject — no hard
     // activation dependency, so compositions without a webserver simply never
     // serve the byte plane. Same registration pattern the typert gateway uses
-    // for the /api/remote.mux WebSocket (connection.requestRejection guard +
-    // webServer.register prefix route, disposed with this fiber).
+    // for the /api/remote.mux WebSocket. New hosts authenticate via the route
+    // and pass the peer. Older hosts use connection.requestRejection.
     ctx.inject(["connection", "webServer"], (hostCtx) => {
       hostCtx.effect(() => hostCtx.webServer.register({
         kind: "prefix",
         path: STREAM_ROUTE_PREFIX,
-        handler: (req, res) => {
-          this.handleStreamRoute(req, res, hostCtx.connection);
+        auth: "required",
+        handler: (req, res, peer) => {
+          this.handleStreamRoute(req, res, hostCtx.connection, peer);
         }
       }), "ssh-ops: streaming file routes");
 
@@ -1052,6 +1053,9 @@ export default class SshOpsService extends TypertRemoteService {
     const pinnedConnectionId = this.pinnedTarget(request.conversationId);
     const value = { connections, activeConnectionId: pinnedConnectionId ?? this.activeConnectionId };
     if (pinnedConnectionId !== undefined) value.pinnedConnectionId = pinnedConnectionId;
+    if (request.includeSidebarPreference === true) {
+      value.autoRevealSidebar = this.featureSettings?.autoRevealSidebar !== false;
+    }
     // Saved resources reach the agent only after the operator opted in
     // (issue #25); with the switch off, ssh_list keeps today's strict
     // live-connections-only stance.
@@ -2419,7 +2423,8 @@ export default class SshOpsService extends TypertRemoteService {
           showDatabase: this.featureSettings?.showDatabase !== false,
           showTunnels: this.featureSettings?.showTunnels !== false,
           showSnippets: this.featureSettings?.showSnippets !== false,
-          showLogs: this.featureSettings?.showLogs !== false
+          showLogs: this.featureSettings?.showLogs !== false,
+          autoRevealSidebar: this.featureSettings?.autoRevealSidebar !== false
         },
         toolRestartRequired: Object.keys(toolGroups).some((key) => registered[key] !== toolGroups[key]),
         dbToolsLocked: this.config?.registerDbAgentTools === false,
@@ -4242,8 +4247,10 @@ export default class SshOpsService extends TypertRemoteService {
   // status for the transport-level outcome; success replies are {ok:true,value}.
 
   /** Route entry: auth fence first, then path/method dispatch. */
-  handleStreamRoute(req, res, connection) {
-    const rejection = connection.requestRejection(req);
+  handleStreamRoute(req, res, connection, peer) {
+    const rejection = typeof connection?.requestRejection === "function"
+      ? connection.requestRejection(req)
+      : peer?.signal?.aborted === false ? undefined : 401;
     if (rejection !== void 0) {
       res.writeHead(rejection, { "content-type": "text/plain; charset=utf-8" });
       res.end(rejection === 401 ? "unauthorized" : "forbidden");

@@ -57,7 +57,7 @@ Search, add, import, or export servers under **Server groups**.
 
 ![Server groups in SSH Resources](https://raw.githubusercontent.com/caoyiwei850/dsh-ssh-ops/main/assets/screenshots/ssh-resources.png)
 
-Manage command approvals and AI auto-connect under **AI command execution policy**.
+Manage command approvals, AI auto-connect, and automatic terminal reveal under **AI command execution policy**. When automatic reveal is off, select **SSH Terminal** in the conversation header to view the connections.
 
 ![AI command execution policy and auto-connect](https://raw.githubusercontent.com/caoyiwei850/dsh-ssh-ops/main/assets/screenshots/ssh-resources-ai-policy.png)
 
@@ -145,7 +145,7 @@ dsh web
 1. Open **Settings → SSH Resources** and create a group or server resource; PEM / `.key` files can be imported directly.
 2. A saved resource can be "connect & open" to auto-create a right-side PTY terminal. When editing, leaving a secret field blank keeps the existing value; clearing credentials requires explicit confirmation.
 3. The top **SSH** button opens or focuses a terminal tab in the current session. To open another tab, choose **New SSH Terminal** on the right sidebar’s guide page. The `+` inside an SSH tab picks a saved resource or creates a temporary connection.
-4. In the main conversation, just say "check server memory usage" or "configure the Nginx SSL certificate". The agent can only operate the active connection and cannot read credentials; by default it also cannot enumerate saved resources or auto-connect with saved credentials — after enabling the switch in **Settings → SSH Resources → AI command execution policy → AI auto-connect**, the agent may connect saved servers by name and switch the active connection (every connect opens a terminal in the right-side panel, so the operator always sees which machine the agent is on).
+4. In the main conversation, just say "check server memory usage" or "configure the Nginx SSL certificate". The agent can only operate the active connection and cannot read credentials; by default it also cannot enumerate saved resources or auto-connect with saved credentials — after enabling the switch in **Settings → SSH Resources → AI command execution policy → AI auto-connect**, the agent may connect saved servers by name and switch the active connection (by default, the right-side terminal opens for new requests).
 5. For databases, have the agent call `db_connect` (or create a connection yourself in the Database tab), then query/execute from the conversation.
 6. The plugin UI language **automatically follows DSH's own language setting** (中文 / English): switching repaints the whole plugin UI immediately, agent-visible tool messages follow via write-back both live and after restart, and the settings-nav label and glyph for this plugin follow along.
 
@@ -189,7 +189,7 @@ The plugin registers 41 agent tools by default. You can disable the database, po
 | --- | --- |
 | `ssh_list` | List open SSH connections and identify the active server; with AI auto-connect enabled, also lists saved servers (no credentials) |
 | `ssh_connect` | Connect over SSH (password or private key) and make it the current server |
-| `ssh_connect_profile` | Connect a **saved** SSH resource by name and make it the current server (opens its terminal in the right-side panel); only available after the operator enables AI auto-connect, otherwise it fails with a clear "ask the operator" error |
+| `ssh_connect_profile` | Connect a **saved** SSH resource by name and make it the current server (opens its terminal in the right-side panel by default); only available after the operator enables AI auto-connect, otherwise it fails with a clear "ask the operator" error |
 | `ssh_exec` | Run a command on the current server (inherits the interactive shell's cwd); returns exit code/output/cwd/duration/timeout/truncation/redacted state |
 | `ssh_read` | Read right-side terminal output on demand — by default only what arrived since the previous read (history already in context is not repeated); `mode: "tail"` returns the full capture. Never silently injected |
 | `ssh_write` | Send interactive input to a terminal; `press_enter` (default true) appends Enter so prompts are submitted like a real keypress (use `connection_id` to target a specific server's terminal) |

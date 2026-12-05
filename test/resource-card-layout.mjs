@@ -34,6 +34,7 @@ try {
   await build({ entryPoints: ["src/client/SshResources.jsx"], outfile: bundle, bundle: true, platform: "node", format: "cjs", external: ["react"], logLevel: "silent" });
   const { SshResources } = createRequire(import.meta.url)(bundle);
   const { createRoot } = await import("react-dom/client");
+  const featureSaves = [];
   const api = {
     profileList: async () => ({ profiles: [{ profileId: "demo", name: "Test server", groupId: "demo", host: "server.example", port: 22, username: "ops" }] }),
     groupList: async () => ({ groups: [{ groupId: "demo", name: "Test group", profileCount: 1 }] }),
@@ -43,7 +44,11 @@ try {
     },
     listKnownHosts: async () => ({ hosts: [{ host: "temporary.example", port: 22, firstSeenAt: 0 }] }),
     credentialList: async () => ({ credentials: [{ credentialId: "cred", name: "Test credential", authKind: "key" }] }),
-    agentSettingsGet: async () => ({ features: {}, agentAutoConnect: false })
+    agentSettingsGet: async () => ({ features: {}, agentAutoConnect: false }),
+    saveFeatureSettings: async (features) => {
+      featureSaves.push(features);
+      return { features, agentAutoConnect: false };
+    }
   };
   await act(async () => {
     root = createRoot(document.getElementById("root"));
@@ -67,6 +72,20 @@ try {
     assert.equal(button("新增服务器"), undefined);
     assert.doesNotMatch(text(), /Test group|temporary\.example/);
   }
+  assert.match(text(), /SSH 面板内的可选标签/);
+  await act(async () => button("AI 命令执行策略").click());
+  const sidebarToggle = [...document.querySelectorAll("label")]
+    .find((label) => label.textContent.includes("AI 连上服务器后打开右侧终端"))
+    .querySelector("input");
+  const connectToggle = [...document.querySelectorAll("label")]
+    .find((label) => label.textContent.includes("允许 AI 按名称连接已保存的服务器。"))
+    .querySelector("input");
+  assert.equal(sidebarToggle.checked, true);
+  assert.equal(connectToggle.checked, false);
+  await act(async () => sidebarToggle.click());
+  assert.deepEqual(featureSaves, [{ autoRevealSidebar: false }]);
+  assert.equal(sidebarToggle.checked, false);
+  assert.equal(connectToggle.checked, false);
   await act(async () => button("服务器分组").click());
   assert.ok(document.querySelector('input[type="search"]'));
   assert.ok(button("新增服务器"));
