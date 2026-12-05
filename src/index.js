@@ -4,7 +4,7 @@
  * through long-poll reads. Also registers agent tools (ssh_connect, ssh_exec,
  * ...) so the main conversation can drive the same sessions the panel shows.
  */
-import { createTerminalOutput, streamChunks } from "./terminal-output.js";
+import { createTerminalOutput, streamChunks, STREAM_CHUNK_BYTES } from "./terminal-output.js";
 import { extractCliPrompt, promptReturned, cliPageRequested, stripCliOutput, sanitizeCliCommand } from "./network-cli.js";
 import { createHash, randomUUID } from "node:crypto";
 import { findReusableProfileConnection } from "./profile-connection.js";
@@ -76,16 +76,8 @@ import { t, setLanguage } from "./i18n/core.js";
 import { featureSettingsSchema } from "./schemas.js";
 
 const MAX_BUFFER_BYTES = 2 * 1024 * 1024;
-// A viewer that attaches cold (a page reload has no offset to resume from) is
-// handed only the tail a 5000-row terminal can still show, not the whole
-// retained history. Replaying the full 2 MiB buffer for every open server on
-// load queued megabytes ahead of every other UI message on the shared
-// WebSocket, which is what made a reload over a tunnel look frozen.
+// Limit cold replay on the shared WebSocket. Warm views resume by journal offset.
 const STREAM_ATTACH_TAIL_BYTES = 512 * 1024;
-// One stream item is one WebSocket frame. Bounded so a large replay (or a
-// terminal that was detached for a while) interleaves with the rest of the
-// session traffic instead of monopolising the socket.
-const STREAM_CHUNK_CHARS = 64 * 1024;
 const MAX_COMMAND_OUTPUT_BYTES = 64 * 1024;
 const MAX_CAPTURE_BYTES = 128 * 1024;
 const READ_TIMEOUT_MS = 300;
@@ -544,7 +536,7 @@ export default class SshOpsService extends TypertRemoteService {
       maxCaptureBytes: MAX_CAPTURE_BYTES,
       streamHeartbeatMs: STREAM_HEARTBEAT_MS,
       streamAttachTailBytes: STREAM_ATTACH_TAIL_BYTES,
-      streamChunkChars: STREAM_CHUNK_CHARS,
+      streamChunkBytes: STREAM_CHUNK_BYTES,
       registerDbAgentTools: parseDbToolRegistration(),
       dbToolsOnDemand: !/^(0|false)$/i.test(process.env.DSH_SSH_OPS_DB_TOOLS_ON_DEMAND ?? ""),
       maxDbRows: parseDbRows(),
@@ -2993,15 +2985,8 @@ export default class SshOpsService extends TypertRemoteService {
    * caller's AbortSignal fires — the client falls back to 300ms polling if the
    * stream can't be opened or breaks.
    *
-   * Two bounds keep a reload cheap, both invisible to a viewer that was
-   * already attached:
-   * - A cold attach (`after` absent: a fresh page has no offset) gets the tail
-   *   of the journal only, `streamAttachTailBytes` worth, instead of the whole
-   *   retained buffer. Nothing beyond a terminal's scrollback can be shown
-   *   anyway, and the full history stays reachable through the agent-side
-   *   tools.
-   * - Every item is at most `streamChunkChars` characters, so one replay can
-   *   never occupy the shared WebSocket as a single multi-megabyte frame.
+   * A cold attach replays a bounded tail. A resume with an explicit cursor
+   * keeps the existing journal semantics. Both send bounded UTF-8 chunks.
    */
   async *terminalStream(request, signal) {
     const session = this.sessions.get(request.sessionId);
@@ -3019,38 +3004,29 @@ export default class SshOpsService extends TypertRemoteService {
     signal?.addEventListener("abort", abort);
     try {
       let heartbeatFired = false;
-      if (cursor === undefined) {
-        // Cold attach: bounded tail, then continue strictly incrementally
-        // from the window's end so a later re-attach is a plain delta.
-        const window = journal.readWindow(undefined, this.config.streamAttachTailBytes);
-        for (const part of streamChunks(window.data, window.offset, this.config.streamChunkChars)) {
-          if (signal?.aborted) return;
-          yield { ok: true, value: { data: encodeData(part.data), startOffset: part.startOffset, offset: part.offset, exit: null } };
-        }
-        cursor = window.nextOffset;
-      }
       while (!signal?.aborted) {
-        const item = journal.read(cursor);
+        const window = cursor === undefined ? journal.readWindow(undefined, this.config.streamAttachTailBytes) : null;
+        const item = window === null ? journal.read(cursor) : {
+          data: window.data,
+          startOffset: window.offset,
+          offset: window.nextOffset
+        };
         const exit = session.exited;
-        if (item.data !== "" || exit !== null || heartbeatFired) {
-          cursor = item.offset;
-          const parts = [...streamChunks(item.data, item.startOffset, this.config.streamChunkChars)];
-          if (parts.length === 0) {
-            yield { ok: true, value: { ...item, data: encodeData(""), exit } };
-          } else {
-            for (const [index, part] of parts.entries()) {
-              const last = index === parts.length - 1;
-              yield {
-                ok: true,
-                value: {
-                  data: encodeData(part.data),
-                  startOffset: part.startOffset,
-                  offset: part.offset,
-                  exit: last ? exit : null
-                }
-              };
-            }
+        cursor = item.offset;
+        if (item.data !== "") {
+          for (const part of streamChunks(item.data, item.startOffset, this.config.streamChunkBytes)) {
+            if (signal?.aborted) return;
+            yield {
+              ok: true,
+              value: {
+                ...part,
+                data: encodeData(part.data),
+                exit: part.offset === item.offset ? exit : null
+              }
+            };
           }
+        } else if (exit !== null || heartbeatFired) {
+          yield { ok: true, value: { ...item, exit } };
         }
         if (exit !== null || signal?.aborted) return;
         // Output can arrive while suspended at yield. Do not sleep over it.

@@ -3,6 +3,7 @@
 // isolation. Uses the prototype stub — no ssh2 transport.
 import assert from "node:assert/strict";
 import SshOpsService from "../src/index.js";
+import { STREAM_CHUNK_BYTES } from "../src/terminal-output.js";
 
 function makeService(heartbeatMs = 40) {
   const service = Object.create(SshOpsService.prototype);
@@ -175,11 +176,11 @@ function decodeItem(item) {
 // ── a cold attach gets a bounded tail, never the whole retained history ──
 // A page reload has no offset to resume from. Replaying the full 2 MiB buffer
 // for every open server on load is what made a reload look frozen over a
-// tunnelled link, so a cold attach is clamped to the tail a terminal can show.
+// tunnelled link, so a cold attach is clamped to a fixed byte budget.
 {
   const service = makeService(20);
   service.config.streamAttachTailBytes = 64;
-  service.config.streamChunkChars = 1024;
+  service.config.streamChunkBytes = 1024;
   const session = attachSession(service, "s1");
   const history = "0123456789".repeat(20); // 200 chars, tail 64 keeps the last 64
   session.buffer = history;
@@ -197,7 +198,7 @@ function decodeItem(item) {
 {
   const service = makeService(20);
   service.config.streamAttachTailBytes = 4096;
-  service.config.streamChunkChars = 100;
+  service.config.streamChunkBytes = 100;
   const session = attachSession(service, "s1");
   session.buffer = "abcdefghij".repeat(20); // 200 chars
 
@@ -221,7 +222,7 @@ function decodeItem(item) {
 {
   const service = makeService(20);
   service.config.streamAttachTailBytes = 4096;
-  service.config.streamChunkChars = 3; // lands mid-pair for the emoji below
+  service.config.streamChunkBytes = 1; // still fits a complete code point
   const session = attachSession(service, "s1");
   session.buffer = "ab😀cd";
 
@@ -236,11 +237,49 @@ function decodeItem(item) {
   await gen.return();
 }
 
+// ── Unicode replay obeys the default Base64 payload budget ──
+{
+  const service = makeService();
+  service.config.streamAttachTailBytes = 512 * 1024;
+  const session = attachSession(service, "s1");
+  session.buffer = "汉😀".repeat(STREAM_CHUNK_BYTES);
+  session.exited = { code: 0 };
+  const gen = service.terminalStream({ sessionId: "s1" });
+  let offset = 0;
+  let text = "";
+  let chunks = 0;
+  for await (const item of gen) {
+    const value = item.value;
+    assert.equal(value.startOffset, offset);
+    assert.ok(value.data.length <= 64 * 1024, "Base64 data fits even for multibyte output");
+    offset = value.offset;
+    text += decodeItem(item).data;
+    chunks++;
+  }
+  assert.ok(chunks > 1);
+  assert.equal(offset, session.buffer.length);
+  assert.equal(text, session.buffer);
+}
+
+// ── cancelling a multi-chunk replay stops both cold and resumed streams ──
+for (const after of [undefined, 0]) {
+  const service = makeService();
+  service.config.streamChunkBytes = 4;
+  const session = attachSession(service, "s1");
+  session.buffer = "abcdefghij";
+  const controller = new AbortController();
+  const gen = service.terminalStream({ sessionId: "s1", after }, controller.signal);
+  assert.equal(decodeItem((await gen.next()).value).data, "abcd");
+  controller.abort();
+  assert.equal((await gen.next()).done, true);
+  assert.equal(session.streamListeners.size, 0);
+}
+
 // ── an explicit offset stays strictly incremental: the tail clamp is cold-only ──
 {
   const service = makeService(20);
   service.config.streamAttachTailBytes = 64;
-  service.config.streamChunkChars = 1024;
+  service.config.streamChunkBytes = 1024;
   const session = attachSession(service, "s1");
   session.buffer = "y".repeat(200);
 
@@ -254,7 +293,7 @@ function decodeItem(item) {
 {
   const service = makeService(20);
   service.config.streamAttachTailBytes = 4096;
-  service.config.streamChunkChars = 4;
+  service.config.streamChunkBytes = 4;
   const session = attachSession(service, "s1");
   session.buffer = "0123456789";
   session.exited = { code: 7 };
@@ -272,7 +311,7 @@ function decodeItem(item) {
     if (exit !== null) break;
   }
   assert.equal(text, "0123456789");
-  assert.ok(items >= 3, "a 10-char replay at 4 chars per item arrives in several frames");
+  assert.ok(items >= 3, "a 10-byte replay at 4 bytes per item arrives in several frames");
   assert.deepEqual(exit, { code: 7 }, "the exit item closes the stream after the output");
   await gen.return();
   assert.equal(session.streamListeners.size, 0);

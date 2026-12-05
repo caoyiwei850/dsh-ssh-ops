@@ -16,10 +16,7 @@ test("a cold start attaches only the visible pane's terminal", async () => {
   const dir = mkdtempSync(join(process.cwd(), "node_modules", ".panel-cold-start-"));
   const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/", pretendToBeVisual: true });
   const previous = {
-    window: globalThis.window,
-    document: globalThis.document,
-    navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator"),
-    matchMedia: globalThis.matchMedia
+    navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator")
   };
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
@@ -79,6 +76,9 @@ test("a cold start attaches only the visible pane's terminal", async () => {
     // Streams that stay open and silent: the assertion is about how many
     // sessions were asked for, not about output.
     const attached = [];
+    const writes = [];
+    let completeFirstWrite;
+    const firstWrite = new Promise((resolve) => { completeFirstWrite = resolve; });
     const api = {
       list: async () => ({ connections }),
       profileList: async () => ({ profiles: [] }),
@@ -90,6 +90,10 @@ test("a cold start attaches only the visible pane's terminal", async () => {
       streamTerminal: async (sessionId) => { attached.push(sessionId); return null; },
       read: () => new Promise(() => {}),
       resize: async () => ({}),
+      write: (sessionId, data) => {
+        writes.push([sessionId, data]);
+        return writes.length === 1 ? firstWrite : Promise.resolve();
+      },
       execPolicyGet: async () => ({ policy: null }),
       selectConnection: async () => ({})
     };
@@ -108,7 +112,16 @@ test("a cold start attaches only the visible pane's terminal", async () => {
     // Switching server tabs moves the terminal, it does not stack a second one.
     const secondTab = [...document.querySelectorAll("button")].find((button) => button.textContent === "two");
     assert.ok(secondTab, "the second server's tab is rendered");
+    const input = document.querySelector(".xterm-helper-textarea");
+    for (const data of ["first", "queued"]) {
+      const paste = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(paste, "clipboardData", { value: { getData: () => data } });
+      input.dispatchEvent(paste);
+    }
+    assert.deepEqual(writes, [["s1", "first"]], "the second write waits for the first");
     await act(async () => { secondTab.click(); });
+    await act(async () => { completeFirstWrite(); });
+    assert.deepEqual(writes, [["s1", "first"], ["s1", "queued"]], "queued input survives switching servers");
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
 
     assert.equal(attached.length, 2, "the newly selected server attaches on demand");
@@ -120,6 +133,7 @@ test("a cold start attaches only the visible pane's terminal", async () => {
     rmSync(dir, { recursive: true, force: true });
     delete globalThis.window; delete globalThis.document;
     delete globalThis.IS_REACT_ACT_ENVIRONMENT; delete globalThis.matchMedia; delete globalThis.self;
+    delete globalThis.requestAnimationFrame; delete globalThis.cancelAnimationFrame; delete globalThis.ResizeObserver;
     if (previous.navigator) Object.defineProperty(globalThis, "navigator", previous.navigator);
   }
 });

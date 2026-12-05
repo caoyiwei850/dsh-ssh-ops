@@ -49,27 +49,28 @@ export function createTerminalOutput(initial = '', maxBytes = 1024 * 1024) {
   return journal;
 }
 
-/**
- * Split one journal slice into wire-sized pieces that carry their own offsets.
- *
- * A journal offset counts UTF-16 code units, so a piece boundary is a code-unit
- * boundary; a surrogate pair must never be split across two pieces (the halves
- * would reach xterm as lone surrogates). A maxChars of 0 or less means "one
- * piece", which keeps the caller's old single-item shape for small slices.
- *
- * @param {string} text the slice, already clamped to the journal window
- * @param {number} startOffset journal offset of text[0]
- * @param {number} maxChars maximum code units per piece
- */
-export function* streamChunks(text, startOffset, maxChars) {
-  if (text.length === 0) return;
-  const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.max(1, Math.floor(maxChars)) : text.length;
-  let index = 0;
-  while (index < text.length) {
-    let end = Math.min(text.length, index + limit);
-    const next = end < text.length ? text.charCodeAt(end) : 0;
-    if (next >= 0xdc00 && next <= 0xdfff && end - index > 1) end -= 1;
-    yield { data: text.slice(index, end), startOffset: startOffset + index, offset: startOffset + end };
-    index = end;
+// 48 KiB of UTF-8 encodes to at most 64 KiB of base64 terminal data.
+export const STREAM_CHUNK_BYTES = 48 * 1024;
+
+/** Split on UTF-8 byte boundaries while reporting offsets in UTF-16 units. */
+export function* streamChunks(text, startOffset, maxBytes = STREAM_CHUNK_BYTES) {
+  // A single Unicode code point can require four UTF-8 bytes.
+  const limit = Number.isSafeInteger(maxBytes) ? Math.max(4, maxBytes) : STREAM_CHUNK_BYTES;
+  let start = 0;
+  let end = 0;
+  let bytes = 0;
+  for (const character of text) {
+    const point = character.codePointAt(0);
+    const width = point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+    if (bytes + width > limit) {
+      yield { data: text.slice(start, end), startOffset: startOffset + start, offset: startOffset + end };
+      start = end;
+      bytes = 0;
+    }
+    end += character.length;
+    bytes += width;
+  }
+  if (end > start) {
+    yield { data: text.slice(start), startOffset: startOffset + start, offset: startOffset + end };
   }
 }
