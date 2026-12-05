@@ -132,13 +132,21 @@ test("a cold start attaches only the visible pane's terminal", async () => {
     assert.deepEqual(attached, ["s1", "s2"]);
     assert.equal(document.querySelectorAll(".xterm").length, 1, "the previous pane's terminal is unmounted, not duplicated");
     const button = (name) => [...document.querySelectorAll("button")].find((item) => item.textContent === name || item.getAttribute("aria-label") === name);
+    const pinDescription = (name) => document.getElementById(button(name).getAttribute("aria-describedby")).textContent;
     assert.equal(button("将当前服务器固定到对话").nextElementSibling, button("终端外观"), "pin sits beside the palette");
+    assert.match(pinDescription("将当前服务器固定到对话"), /切换终端标签/);
     await act(async () => button("将当前服务器固定到对话").click());
     assert.deepEqual(pins, [{ connectionId: "c2", conversationId: "chat-a" }]);
     assert.equal(button("取消固定目标").getAttribute("aria-pressed"), "true");
+    assert.equal(button("取消固定目标").querySelector("svg").getAttribute("fill"), "currentColor");
+    assert.equal(pinDescription("取消固定目标"), "此对话的 Agent 目标：two");
     await act(async () => button("one").click());
     assert.match(document.body.textContent, /此对话的 Agent 目标：two/);
+    assert.equal(button("管理对话固定目标").getAttribute("aria-pressed"), "false");
+    assert.equal(button("管理对话固定目标").querySelector("svg").getAttribute("fill"), "none");
+    assert.equal(pinDescription("管理对话固定目标"), "此对话的 Agent 目标：two");
     await act(async () => button("管理对话固定目标").click());
+    assert.equal(button("管理对话固定目标").hasAttribute("aria-describedby"), false);
     await act(async () => button("将当前服务器固定到对话").click());
     assert.deepEqual(pins.at(-1), { connectionId: "c1", conversationId: "chat-a" }, "changing the pin does not clear it first");
     await act(async () => button("取消固定目标").click());
@@ -147,6 +155,7 @@ test("a cold start attaches only the visible pane's terminal", async () => {
     await act(async () => {
       root.render(React.createElement(SshPanel, { key: "offline", api, conversationId: "chat-b" }));
     });
+    assert.equal(pinDescription("将当前服务器固定到对话"), "连接服务器后即可固定。");
     assert.equal(button("文件").disabled, false, "the transfer center is reachable without a connection");
     await act(async () => button("文件").click());
     const summary = [...document.querySelectorAll("summary")].find((item) => item.textContent === "传输");

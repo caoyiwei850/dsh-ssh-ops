@@ -38,6 +38,8 @@ export const en = {
   "将当前服务器固定到对话": "Pin current server to conversation",
   "管理对话固定目标": "Manage pinned SSH target",
   "取消固定目标": "Unpin target",
+  "固定后，本对话中的 Agent 会继续使用这台服务器，即使你切换终端标签。": "The agent in this conversation keeps using this server when you switch terminal tabs.",
+  "连接服务器后即可固定。": "Connect to a server to pin it.",
   "传输": "Transfer",
   "传输方向": "Transfer direction",
   "清除浏览器已结束任务": "Clear finished browser transfers",

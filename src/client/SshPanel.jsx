@@ -118,6 +118,12 @@ const PANEL_CSS = `
   border-color: #255cba;
   color: #fff;
 }
+.dsh-ssh-ops-pin-hint {
+  visibility: hidden;
+}
+.dsh-ssh-ops-server-tabs:has(.dsh-ssh-ops-pin-button:is(:hover, :focus-visible)) > .dsh-ssh-ops-pin-hint {
+  visibility: visible;
+}
 `;
 
 /**
@@ -1143,18 +1149,23 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
   const [pinBusy, setPinBusy] = useState(false);
   const [pinMenuOpen, setPinMenuOpen] = useState(false);
   const pinButton = useRef(null);
+  const pinHintId = React.useId();
   const pinRevision = useRef(0);
   const displayedConversation = useRef(conversationId);
   displayedConversation.current = conversationId;
   const pinnedId = conversationTarget?.conversationId === conversationId ? conversationTarget?.connectionId : undefined;
   const agentTargetId = pinnedId ?? ui.activeConnectionId;
   const pinnedConnection = ui.connections.find((conn) => conn.connectionId === pinnedId && conn.connected !== false);
-  const canChangePin = pinnedId !== undefined && active && pinnedId !== active.connectionId;
+  const isActivePinned = pinnedId !== undefined && pinnedId === active?.connectionId;
+  const canChangePin = pinnedId !== undefined && active && !isActivePinned;
   const pinAction = canChangePin ? t("管理对话固定目标")
     : pinnedId === undefined ? t("将当前服务器固定到对话") : t("取消固定目标");
   const pinStatus = pinnedId === undefined ? ""
     : pinnedConnection ? t(`此对话的 Agent 目标：${pinnedConnection.name || pinnedConnection.host}`)
       : t("此对话固定的 SSH 目标已离线。请在 SSH 终端重新选择。");
+  const pinHint = pinnedId !== undefined ? pinStatus
+    : active ? t("固定后，本对话中的 Agent 会继续使用这台服务器，即使你切换终端标签。")
+      : t("连接服务器后即可固定。");
 
   useEffect(() => {
     if (typeof conversationId !== "string" || !conversationId) return;
@@ -1369,7 +1380,7 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
 
   return (
     <div style={panelStyles.workspace}>
-      <div style={panelStyles.serverTabsWrap}
+      <div className="dsh-ssh-ops-server-tabs" style={panelStyles.serverTabsWrap}
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) setPinMenuOpen(false);
         }}
@@ -1434,13 +1445,13 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
           </button>
           <div style={panelStyles.serverTabActions}>
             {typeof conversationId === "string" && conversationId && (
-              <button ref={pinButton} type="button" style={{
+              <button ref={pinButton} type="button" className="dsh-ssh-ops-pin-button" style={{
                 ...panelStyles.serverTabIcon,
-                ...(pinnedId !== undefined && { color: pinnedConnection ? "var(--dsw-alias-brand, #2d6cdf)" : "#c76a16" })
+                ...(isActivePinned && { color: "var(--dsw-alias-brand, #2d6cdf)" })
               }}
-                title={pinStatus ? `${pinStatus} · ${pinAction}` : pinAction}
                 aria-label={pinAction}
-                aria-pressed={pinnedId !== undefined}
+                aria-describedby={pinMenuOpen ? undefined : pinHintId}
+                aria-pressed={isActivePinned}
                 aria-expanded={canChangePin ? pinMenuOpen : undefined}
                 disabled={pinBusy || (!active && pinnedId === undefined)}
                 onClick={() => {
@@ -1448,7 +1459,7 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
                   else void setPinnedTarget(pinnedId === undefined ? active.connectionId : null);
                 }}
               >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill={pinnedId === undefined ? "none" : "currentColor"} stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill={isActivePinned ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="m16 3 5 5-2 1-4 4v4l-1 1-3.5-3.5L4 21l6.5-6.5L7 11l1-1h4l4-4z" />
                 </svg>
               </button>
@@ -1457,6 +1468,12 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
           </div>
           <span role="status" style={panelStyles.visuallyHidden}>{pinStatus}</span>
         </div>
+        {typeof conversationId === "string" && conversationId && !pinMenuOpen && (
+          <div className="dsh-ssh-ops-pin-hint" style={panelStyles.pinHint}>
+            <strong aria-hidden="true">{pinAction}</strong>
+            <div id={pinHintId} style={panelStyles.pinHintDetail}>{pinHint}</div>
+          </div>
+        )}
         {canChangePin && pinMenuOpen && <div style={panelStyles.pinMenu}>
           <button type="button" style={panelStyles.pinMenuItem} onClick={() => {
             pinButton.current?.focus();
@@ -1849,6 +1866,15 @@ const panelStyles = {
     cursor: "pointer"
   },
   serverTabsWrap: { position: "relative", flex: "none" },
+  pinHint: {
+    position: "absolute", right: 8, top: "calc(100% + 4px)", zIndex: 4, pointerEvents: "none",
+    maxWidth: "min(240px, calc(100% - 16px))", boxSizing: "border-box",
+    padding: "6px 8px", fontSize: 12, lineHeight: 1.4, overflowWrap: "anywhere",
+    border: "1px solid var(--dsh-ssh-ops-border, #3a414b)", borderRadius: 6,
+    color: "var(--dsh-ssh-ops-text, #d7dbe2)", background: "var(--dsh-ssh-ops-surface, #161b21)",
+    boxShadow: "0 6px 16px rgba(0,0,0,.18)"
+  },
+  pinHintDetail: { marginTop: 2 },
   pinMenu: {
     position: "absolute", right: 38, top: "100%", zIndex: 4, display: "grid", padding: 4,
     border: "1px solid var(--dsh-ssh-ops-border, #3a414b)", borderRadius: 6,
