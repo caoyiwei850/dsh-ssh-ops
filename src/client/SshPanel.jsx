@@ -206,6 +206,37 @@ function applyWorkspaceTheme(theme) {
   for (const [name, value] of Object.entries(colors)) document.documentElement.style.setProperty(`--dsh-ssh-ops-${name}`, value);
 }
 
+const MAX_PENDING_TERMINAL_INPUT = 64 * 1024;
+const terminalInputQueues = new WeakMap();
+
+/** Input belongs to the host session and must drain even when its view detaches. */
+async function writeTerminalInput(api, sessionId, data) {
+  let queues = terminalInputQueues.get(api);
+  if (queues === undefined) {
+    queues = new Map();
+    terminalInputQueues.set(api, queues);
+  }
+  const current = queues.get(sessionId);
+  if (current !== undefined) {
+    if (current.pending.length + data.length <= MAX_PENDING_TERMINAL_INPUT) current.pending += data;
+    return;
+  }
+  if (!data || data.length > MAX_PENDING_TERMINAL_INPUT) return;
+  const queue = { pending: data };
+  queues.set(sessionId, queue);
+  try {
+    while (queues.get(sessionId) === queue && queue.pending) {
+      const pending = queue.pending;
+      queue.pending = "";
+      await api.write(sessionId, pending);
+    }
+  } catch {
+    // A failed write may have delivered only part of the input. Drop the rest.
+  } finally {
+    if (queues.get(sessionId) === queue) queues.delete(sessionId);
+  }
+}
+
 /** One xterm view bound to one host session via long-poll reads / stream push. */
 function XtermView({ api, sessionId, connectionId }) {
   const containerRef = useRef(null);
@@ -255,30 +286,9 @@ function XtermView({ api, sessionId, connectionId }) {
     updateJump();
 
     let alive = true;
-    let writing = false;
-    let pendingInput = "";
-    const MAX_PENDING_INPUT = 64 * 1024;
-
-    const flushInput = () => {
-      if (!alive || writing || pendingInput.length === 0) return;
-      const data = pendingInput;
-      pendingInput = "";
-      writing = true;
-      api.write(sessionId, data).catch(() => {}).finally(() => {
-        writing = false;
-        flushInput();
-      });
-    };
-
-    const onData = (data) => {
-      // A stalled transport gets one bounded buffer, rather than an unbounded
-      // promise chain. Input after close is discarded and never replayed.
-      if (!alive) return;
-      if (pendingInput.length + data.length > MAX_PENDING_INPUT) return;
-      pendingInput += data;
-      flushInput();
-    };
-    const inputSubscription = term.onData(onData);
+    const inputSubscription = term.onData((data) => {
+      if (alive && !terminalPool.get(sessionId)?.closed) void writeTerminalInput(api, sessionId, data);
+    });
 
     // Search runs over this terminal's live scrollback via the addon; the
     // pane only adds the bar, the count and the keyboard path. Ctrl/Cmd+F is
@@ -340,6 +350,7 @@ function XtermView({ api, sessionId, connectionId }) {
       // The closed flag belongs to the session, not this mount: a remount
       // (tab switch back, sidebar reopen) must not reset it.
       terminalPool.setClosed(sessionId, true);
+      terminalInputQueues.get(api)?.delete(sessionId);
       setClosed(true);
     };
     const showItem = ({ data, exit, startOffset, offset }) => {
@@ -449,7 +460,6 @@ function XtermView({ api, sessionId, connectionId }) {
       alive = false;
       controller.abort();
       cancelAnimationFrame(raf);
-      pendingInput = "";
       container.removeEventListener("keydown", onKeyDown, true);
       container.removeEventListener("wheel", onWheel, true);
       terminalFontSizeListeners.delete(fitNow);
@@ -1428,9 +1438,18 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
                     // bindAgent is idempotent for the already-bound pane.
                     onMouseDown={() => bindAgent(conn.connectionId)}
                   >
-                    {sessionId ? (
+                    {sessionId && isActive ? (
+                      // Only the pane on screen owns a terminal. A hidden pane
+                      // used to keep its own XtermView mounted, so a cold start
+                      // with N open servers built N xterm instances and pulled
+                      // N buffered histories at once — over a tunnelled link
+                      // that is megabytes queued ahead of every other UI
+                      // message, and the page stops answering until it drains.
+                      // Unmounting is exactly what a tab switch already does:
+                      // the pool keeps the scrollback, the host keeps the
+                      // session, and the stream replays the gap on re-attach.
                       <XtermView api={api} sessionId={sessionId} connectionId={conn.connectionId} />
-                    ) : (
+                    ) : sessionId ? null : (
                       <div style={panelStyles.emptyState}>
                         {t("会话已关闭")}
                         {isActive && (

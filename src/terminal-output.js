@@ -48,3 +48,29 @@ export function createTerminalOutput(initial = '', maxBytes = 1024 * 1024) {
   journal.append(initial);
   return journal;
 }
+
+// 48 KiB of UTF-8 encodes to at most 64 KiB of base64 terminal data.
+export const STREAM_CHUNK_BYTES = 48 * 1024;
+
+/** Split on UTF-8 byte boundaries while reporting offsets in UTF-16 units. */
+export function* streamChunks(text, startOffset, maxBytes = STREAM_CHUNK_BYTES) {
+  // A single Unicode code point can require four UTF-8 bytes.
+  const limit = Number.isSafeInteger(maxBytes) ? Math.max(4, maxBytes) : STREAM_CHUNK_BYTES;
+  let start = 0;
+  let end = 0;
+  let bytes = 0;
+  for (const character of text) {
+    const point = character.codePointAt(0);
+    const width = point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+    if (bytes + width > limit) {
+      yield { data: text.slice(start, end), startOffset: startOffset + start, offset: startOffset + end };
+      start = end;
+      bytes = 0;
+    }
+    end += character.length;
+    bytes += width;
+  }
+  if (end > start) {
+    yield { data: text.slice(start), startOffset: startOffset + start, offset: startOffset + end };
+  }
+}

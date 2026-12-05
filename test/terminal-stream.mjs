@@ -3,6 +3,7 @@
 // isolation. Uses the prototype stub — no ssh2 transport.
 import assert from "node:assert/strict";
 import SshOpsService from "../src/index.js";
+import { STREAM_CHUNK_BYTES } from "../src/terminal-output.js";
 
 function makeService(heartbeatMs = 40) {
   const service = Object.create(SshOpsService.prototype);
@@ -172,4 +173,148 @@ function decodeItem(item) {
   await genB.return();
 }
 
-console.log("terminal stream: handover, push, heartbeat, exit, abort, multi-listener: all cases passed");
+// ── a cold attach gets a bounded tail, never the whole retained history ──
+// A page reload has no offset to resume from. Replaying the full 2 MiB buffer
+// for every open server on load is what made a reload look frozen over a
+// tunnelled link, so a cold attach is clamped to a fixed byte budget.
+{
+  const service = makeService(20);
+  service.config.streamAttachTailBytes = 64;
+  service.config.streamChunkBytes = 1024;
+  const session = attachSession(service, "s1");
+  const history = "0123456789".repeat(20); // 200 chars, tail 64 keeps the last 64
+  session.buffer = history;
+
+  const gen = service.terminalStream({ sessionId: "s1" });
+  const first = await gen.next();
+  const item = decodeItem(first.value);
+  assert.equal(item.data, history.slice(-64), "only the tail of the journal is replayed");
+  assert.equal(item.data.length, 64);
+  assert.equal(first.value.value.offset, 200, "the item's offset is the journal end");
+  await gen.return();
+}
+
+// ── every item is wire-sized, and offsets stay contiguous across the chunks ──
+{
+  const service = makeService(20);
+  service.config.streamAttachTailBytes = 4096;
+  service.config.streamChunkBytes = 100;
+  const session = attachSession(service, "s1");
+  session.buffer = "abcdefghij".repeat(20); // 200 chars
+
+  const gen = service.terminalStream({ sessionId: "s1" });
+  let text = "";
+  let previousOffset = 0;
+  for (let index = 0; index < 2; index++) {
+    const item = await gen.next();
+    const value = item.value.value;
+    assert.ok(Buffer.from(value.data, "base64").length <= 100, "one item never exceeds the chunk size");
+    assert.equal(value.startOffset, previousOffset, "each item starts exactly where the previous one ended");
+    text += decodeItem(item.value).data;
+    previousOffset = value.offset;
+  }
+  assert.equal(previousOffset, 200, "offsets reach the journal end");
+  assert.equal(text, session.buffer, "chunks reassemble the replay exactly, without loss");
+  await gen.return();
+}
+
+// ── a surrogate pair is never split across two items ──
+{
+  const service = makeService(20);
+  service.config.streamAttachTailBytes = 4096;
+  service.config.streamChunkBytes = 1; // still fits a complete code point
+  const session = attachSession(service, "s1");
+  session.buffer = "ab😀cd";
+
+  const gen = service.terminalStream({ sessionId: "s1" });
+  let text = "";
+  for (let index = 0; index < 3; index++) {
+    const item = await gen.next();
+    if (item.done) break;
+    text += decodeItem(item.value).data;
+  }
+  assert.equal(text, "ab😀cd", "no lone surrogates reach the terminal");
+  await gen.return();
+}
+
+// ── Unicode replay obeys the default Base64 payload budget ──
+{
+  const service = makeService();
+  service.config.streamAttachTailBytes = 512 * 1024;
+  const session = attachSession(service, "s1");
+  session.buffer = "汉😀".repeat(STREAM_CHUNK_BYTES);
+  session.exited = { code: 0 };
+  const gen = service.terminalStream({ sessionId: "s1" });
+  let offset = 0;
+  let text = "";
+  let chunks = 0;
+  for await (const item of gen) {
+    const value = item.value;
+    assert.equal(value.startOffset, offset);
+    assert.ok(value.data.length <= 64 * 1024, "Base64 data fits even for multibyte output");
+    offset = value.offset;
+    text += decodeItem(item).data;
+    chunks++;
+  }
+  assert.ok(chunks > 1);
+  assert.equal(offset, session.buffer.length);
+  assert.equal(text, session.buffer);
+}
+
+// ── cancelling a multi-chunk replay stops both cold and resumed streams ──
+for (const after of [undefined, 0]) {
+  const service = makeService();
+  service.config.streamChunkBytes = 4;
+  const session = attachSession(service, "s1");
+  session.buffer = "abcdefghij";
+  const controller = new AbortController();
+  const gen = service.terminalStream({ sessionId: "s1", after }, controller.signal);
+  assert.equal(decodeItem((await gen.next()).value).data, "abcd");
+  controller.abort();
+  assert.equal((await gen.next()).done, true);
+  assert.equal(session.streamListeners.size, 0);
+}
+
+// ── an explicit offset stays strictly incremental: the tail clamp is cold-only ──
+{
+  const service = makeService(20);
+  service.config.streamAttachTailBytes = 64;
+  service.config.streamChunkBytes = 1024;
+  const session = attachSession(service, "s1");
+  session.buffer = "y".repeat(200);
+
+  const gen = service.terminalStream({ sessionId: "s1", after: 150 });
+  const first = await gen.next();
+  assert.equal(decodeItem(first.value).data, "y".repeat(50), "resume replays every byte after the offset");
+  await gen.return();
+}
+
+// ── exit rides on the last chunk so the client writes output before the notice ──
+{
+  const service = makeService(20);
+  service.config.streamAttachTailBytes = 4096;
+  service.config.streamChunkBytes = 4;
+  const session = attachSession(service, "s1");
+  session.buffer = "0123456789";
+  session.exited = { code: 7 };
+
+  const gen = service.terminalStream({ sessionId: "s1", after: 0 });
+  let text = "";
+  let exit = null;
+  let items = 0;
+  for (;;) {
+    const next = await gen.next();
+    if (next.done) break;
+    items++;
+    text += decodeItem(next.value).data;
+    exit = next.value.value.exit;
+    if (exit !== null) break;
+  }
+  assert.equal(text, "0123456789");
+  assert.ok(items >= 3, "a 10-byte replay at 4 bytes per item arrives in several frames");
+  assert.deepEqual(exit, { code: 7 }, "the exit item closes the stream after the output");
+  await gen.return();
+  assert.equal(session.streamListeners.size, 0);
+}
+
+console.log("terminal stream: handover, push, heartbeat, exit, abort, multi-listener, bounded attach: all cases passed");
