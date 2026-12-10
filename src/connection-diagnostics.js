@@ -1,6 +1,8 @@
 // Diagnostic output consists of local stage names and codes. Server-supplied
 // text, credentials, known-host keys and command output never enter the report.
-export const diagnosticStages = ["configuration", "jump", "network", "fingerprint", "handshake", "authentication", "terminal", "sftp"];
+// "proxy" is its own stage: an operator whose proxy rejects the connection needs
+// to see that, not "network failed" (which reads as "the server is down").
+export const diagnosticStages = ["configuration", "proxy", "jump", "network", "fingerprint", "handshake", "authentication", "terminal", "sftp"];
 
 export function createConnectionDiagnostic() {
   const started = performance.now();

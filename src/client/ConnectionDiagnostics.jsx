@@ -3,6 +3,7 @@ import { t } from "../i18n/core.js";
 
 const labels = {
   configuration: () => t("配置与凭据"),
+  proxy: () => t("网络代理"),
   jump: () => t("跳板链"),
   network: () => t("网络连接"),
   fingerprint: () => t("主机指纹"),

@@ -7,7 +7,7 @@
 import { createTerminalOutput, streamChunks, STREAM_CHUNK_BYTES } from "./terminal-output.js";
 import { extractCliPrompt, promptReturned, cliPageRequested, stripCliOutput, sanitizeCliCommand } from "./network-cli.js";
 import { createHash, randomUUID } from "node:crypto";
-import { findReusableProfileConnection } from "./profile-connection.js";
+import { findReusableProfileConnection, sameProxy } from "./profile-connection.js";
 import { resolveProfileRef, noConnectionGuidance, AUTO_CONNECT_DISABLED_MESSAGE } from "./agent-connect.js";
 import net from "node:net";
 import ssh2 from "ssh2";
@@ -75,7 +75,8 @@ import { registerBatchTools } from "./tools/batch.js";
 import { registerDbTools } from "./tools/db.js";
 import { registerSessionLogTools } from "./tools/session-log.js";
 import { t, setLanguage } from "./i18n/core.js";
-import { featureSettingsSchema } from "./schemas.js";
+import { featureSettingsSchema, proxyConfigSchema } from "./schemas.js";
+import { connectThroughProxy, isProxyAuthError, isTransientProxyError, ProxyError } from "./ssh-proxy.js";
 
 const MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 // Limit cold replay on the shared WebSocket. Warm views resume by journal offset.
@@ -111,6 +112,22 @@ const CONNECT_RETRIES = 3;
 export const LEGACY_VRP_ALGORITHMS = Object.freeze({
   kex: { append: ["diffie-hellman-group14-sha1"] }
 });
+
+/**
+ * The endpoint the outbound proxy has to tunnel to: the FIRST JUMP HOST when a
+ * chain is configured, otherwise the target itself. This mirrors OpenSSH, where
+ * ProxyCommand applies to the connection the client makes — with `-J`, that
+ * connection ends at the first jump, not at the final host.
+ *
+ * @param {{connectConfig: {host: string, port: number}, proxyJump?: Array<{host: string, port?: number}>}} record
+ * @returns {{host: string, port: number}}
+ */
+export function proxyDialTarget(record) {
+  const firstHop = record.proxyJump?.[0];
+  return firstHop === undefined
+    ? { host: record.connectConfig.host, port: record.connectConfig.port }
+    : { host: firstHop.host, port: firstHop.port ?? 22 };
+}
 
 /**
  * True when the handshake failed because the two sides share no KEX algorithm
@@ -181,6 +198,9 @@ const profileRecordSchema = z.object({
   hostKeyMode: z.string().optional(),
   agentForward: z.boolean().optional(),
   downloadRemoteHash: z.boolean().optional(),
+  // Optional outbound proxy for the first TCP dial (absent/null = direct).
+  // Optional so records saved before this feature load without a migration.
+  proxy: proxyConfigSchema.nullable().optional(),
   // Optional shared credential and jump chain.  Both are optional so the
   // domain can read every pre-0.3.3 resource without migration.
   credentialId: z.string().uuid().nullable().optional(),
@@ -360,6 +380,12 @@ function profileCredentialRefs(profileId) {
     privateKey: `DSH_SSH_OPS_${stem}_PRIVATE_KEY`,
     passphrase: `DSH_SSH_OPS_${stem}_PASSPHRASE`
   };
+}
+
+/** Per-resource proxy password slot (absent for resources without a proxy). */
+function profileProxyPasswordRef(profileId) {
+  const stem = profileId.replaceAll("-", "").toUpperCase();
+  return `DSH_SSH_OPS_${stem}_PROXY_PASSWORD`;
 }
 
 function sharedCredentialRefs(credentialId) {
@@ -825,8 +851,11 @@ export default class SshOpsService extends TypertRemoteService {
       connection = await this.requireRemoteWorkspaceConnection(record);
     } else {
       const selected = this.connections.get(request.connectionId);
+      // `target` carries the saved route (proxy included): without it a live
+      // transport built through the old proxy would still look reusable.
+      const target = this.requireProfileTable().get(record.profileId);
       const reusable = selected === undefined ? null
-        : findReusableProfileConnection([selected], record.profileId, { reuseExisting: true });
+        : findReusableProfileConnection([selected], record.profileId, { reuseExisting: true, target });
       if (reusable === null) {
         throw new RemoteWorkspacePathError(
           `this workspace is bound to ${record.remotePath} on another server; omit connection_id or pass a live connection to its saved SSH resource`,
@@ -886,11 +915,12 @@ export default class SshOpsService extends TypertRemoteService {
    */
   async requireRemoteWorkspaceConnection(record) {
     const previousActiveConnectionId = this.activeConnectionId;
-    const reusable = findReusableProfileConnection([...this.connections.values()], record.profileId, { reuseExisting: true });
+    const savedProfile = this.requireProfileTable().get(record.profileId);
+    const reusable = findReusableProfileConnection([...this.connections.values()], record.profileId, { reuseExisting: true, target: savedProfile });
     if (reusable !== null) {
       return this.revealRemoteWorkspaceConnection(reusable, { reused: true, previousActiveConnectionId });
     }
-    const profile = this.requireProfileTable().get(record.profileId);
+    const profile = savedProfile;
     if (profile === undefined) {
       throw new RemoteWorkspacePathError(`the SSH resource bound to this workspace no longer exists`, REMOTE_WORKSPACE_OFFLINE);
     }
@@ -1240,6 +1270,13 @@ export default class SshOpsService extends TypertRemoteService {
       username: connectConfig.username,
       name: request.name,
       profileId,
+      // Outbound proxy (null = direct). The record keeps the config only; the
+      // password is resolved from the credential store below and never leaves
+      // the host half.
+      proxy: request.proxy ?? null,
+      proxyPassword: undefined,
+      /** Socket dialed by the outbound proxy while its handshake is running. */
+      pendingSocket: undefined,
       sessions: new Set(),
       sftp: null,
       tunnels: new Map(),
@@ -1403,15 +1440,75 @@ export default class SshOpsService extends TypertRemoteService {
       // the previous one via forwardOut, producing a stream that becomes the
       // `sock` of the target connection. On failure the whole chain is torn down.
       let sock;
+      // Outbound proxy first: it wraps the FIRST TCP dial — the first jump host
+      // when a chain is configured, otherwise the target itself. Later hops
+      // travel inside that transport, exactly like OpenSSH's ProxyCommand.
+      if (record.proxy) {
+        // Resolve the proxy password per attempt so a rotated or cleared secret
+        // applies on the next reconnect, not just on the next fresh connect.
+        if (record.profileId !== undefined) {
+          try {
+            const secret = await this.ctx.credentials.resolve(credentialRef(profileProxyPasswordRef(record.profileId)));
+            record.proxyPassword = secret === undefined ? undefined : secret.value;
+          } catch {}
+        }
+        // The proxy is its own diagnostic stage: "the proxy refused us" and
+        // "the server is unreachable" are different problems with different
+        // owners, and the report is what the operator acts on.
+        if (diagnostic) diagnostic.stage = "proxy";
+        try {
+          sock = await connectThroughProxy(record.proxy, proxyDialTarget(record), {
+            password: record.proxyPassword,
+            timeoutMs: Math.min(record.connectConfig.readyTimeout ?? 20000, 15000),
+            // Cancellation has to reach the socket while the handshake is still
+            // running: publish it on the record so cancelProfileConnect can
+            // destroy it instead of waiting for the timeout.
+            onSocket: (socket) => { record.pendingSocket = socket; }
+          });
+          diagnostic?.mark("proxy");
+        } catch (error) {
+          record.pendingSocket = undefined;
+          lastError = error;
+          // Cancellation is not a proxy failure: destroying the pending socket
+          // is what "cancel" does, so report it as such instead of surfacing a
+          // scary "proxy closed the connection" for a user-initiated action.
+          if (record.closing) return { ok: false, error: fail("connect-cancelled", `connection "${record.id}" was closed`) };
+          // A rejected credential is permanent: retrying it only risks a
+          // lockout, and the honest answer is not "server unreachable".
+          if (isProxyAuthError(error)) {
+            return { ok: false, error: fail("proxy-auth", `${t("代理认证失败")} (${record.proxy.host}:${record.proxy.port}): ${error.message}`) };
+          }
+          // A proxy that refuses this target (policy, 4xx/5xx, unsupported
+          // request) will refuse it again: surface it instead of spending the
+          // retry budget and flattening the code to "connect-failed".
+          if (!isTransientProxyError(error)) {
+            return { ok: false, error: fail(error.code ?? "proxy-refused", error.message) };
+          }
+          if (record.closing || attempt >= retries) break;
+          await this.sleep(Math.min(2000, 500 * 2 ** attempt));
+          continue;
+        }
+      }
       if (record.proxyJump.length > 0) {
         try {
           if (diagnostic) diagnostic.stage = "jump";
-          const chain = await this.connectChain(record.proxyJump, record.connectConfig.host, record.connectConfig.port, diagnostic !== undefined);
+          const chain = await this.connectChain(record.proxyJump, record.connectConfig.host, record.connectConfig.port, { initialSock: sock, diagnostic: diagnostic !== undefined });
           diagnostic?.mark("jump");
+          // A reconnect used to overwrite this list without closing the old
+          // clients, leaking one SSH transport (and now one proxy connection)
+          // per reconnect.
+          for (const hop of record.hops ?? []) { try { hop.end(); } catch {} }
+          record.pendingSocket = undefined;
           record.hops = chain.hops;
           sock = chain.sock;
         } catch (error) {
           lastError = error;
+          // The proxy socket seeded this attempt; a failed chain leaves it open.
+          try { sock?.destroy?.(); } catch {}
+          sock = undefined;
+          // The published socket is gone: leaving it here let cancel/disconnect
+          // destroy a dead object and made the record look mid-handshake.
+          record.pendingSocket = undefined;
           if (error?.code === "host-key-mismatch" || error?.code === "host-key-unseen" || error?.code === "host-key-error") {
             return { ok: false, error: fail(error.code, error.message) };
           }
@@ -1421,7 +1518,6 @@ export default class SshOpsService extends TypertRemoteService {
         }
       }
       if (diagnostic) {
-        if (sock !== undefined) diagnostic.mark("network");
         diagnostic.stage = sock === undefined ? "network" : "handshake";
       }
       // A peer whose banner ssh2 refused gets one more attempt with that line
@@ -1434,6 +1530,9 @@ export default class SshOpsService extends TypertRemoteService {
           lastError = error;
           for (const hop of record.hops) { try { hop.end(); } catch {} }
           record.hops = [];
+          try { sock?.destroy?.(); } catch {}
+          sock = undefined;
+          record.pendingSocket = undefined;
           if (record.closing || attempt >= retries) break;
           await this.sleep(Math.min(2000, 500 * 2 ** attempt));
           continue;
@@ -1456,7 +1555,10 @@ export default class SshOpsService extends TypertRemoteService {
           client.once("ready", onReady);
           if (diagnostic) {
             client.once("connect", () => {
-              diagnostic.mark("network");
+              // An injected socket is already connected, so ssh2 emits this at
+              // once for a proxy/jump transport too. Only a direct dial proves
+              // the network stage; otherwise the proxy stage already covered it.
+              if (!record.proxy) diagnostic.mark("network");
               diagnostic.stage = "handshake";
             });
             client.on("handshake", () => {
@@ -1497,6 +1599,8 @@ export default class SshOpsService extends TypertRemoteService {
             tryKeyboard: config.tryKeyboard
           });
           if (sock !== undefined) config.sock = sock;
+          // ssh2 owns the socket from here; cancellation goes through client.end().
+          record.pendingSocket = undefined;
           this.attachHostVerifier(config, record, record.host, record.port, record.hostKeyMode);
           if (diagnostic && config.hostVerifier) {
             const verify = config.hostVerifier;
@@ -1519,14 +1623,23 @@ export default class SshOpsService extends TypertRemoteService {
         if (record.hostKeyMismatch) {
           for (const hop of record.hops) { try { hop.end(); } catch {} }
           record.hops = [];
+          try { sock?.destroy?.(); } catch {}
+          sock = undefined;
           return { ok: false, error: this.hostKeyError(record.hostKeyMismatch) };
         }
         lastError = error;
         // A cancelled connect must not spend its remaining retry attempts.
-        if (record.closing) break;
-        // Tear down hops on failure so the retry starts fresh.
+        if (record.closing) {
+          try { sock?.destroy?.(); } catch {}
+          sock = undefined;
+          break;
+        }
+        // Tear down hops on failure so the retry starts fresh; the proxy
+        // socket (or the chain's final stream) is ours to release too.
         for (const hop of record.hops) { try { hop.end(); } catch {} }
         record.hops = [];
+        try { sock?.destroy?.(); } catch {}
+        sock = undefined;
         // ssh2's ident parser refuses a handful of banners that OpenSSH accepts
         // and reports them as a bare "Invalid identification string" — naming
         // neither the peer nor the offending line. Retry ONCE with that line
@@ -1573,6 +1686,12 @@ export default class SshOpsService extends TypertRemoteService {
     }
     if (record.closing) {
       return { ok: false, error: fail("connect-cancelled", `connection "${record.id}" was closed`) };
+    }
+    // Exhausted retries at the proxy stage keep their own code: "the proxy is
+    // unreachable" is a different problem from "the SSH handshake failed", and
+    // flattening it to connect-failed hides that from the diagnostic report.
+    if (lastError instanceof ProxyError) {
+      return { ok: false, error: fail(lastError.code, `${record.username}@${record.host}:${record.port}: ${lastError.message}`) };
     }
     // Structured diagnosis instead of ssh2's bare one-liner: what stage died,
     // which methods were tried, what the server still accepts, and the next
@@ -1630,9 +1749,12 @@ export default class SshOpsService extends TypertRemoteService {
    * list of hop clients (for teardown). Each hop config is an inline object
    * {host, port, username, auth, readyTimeout}.
    */
-  async connectChain(proxyJump, targetHost, targetPort, diagnostic = false) {
+  async connectChain(proxyJump, targetHost, targetPort, { initialSock, diagnostic = false } = {}) {
     const hops = [];
-    let sock;
+    // Seeded by the outbound proxy when one is configured: the first hop then
+    // speaks through the tunnel instead of dialling TCP itself. Named options
+    // keep a stray boolean from being read as a socket.
+    let sock = initialSock;
     for (let index = 0; index < proxyJump.length; index += 1) {
       const hopConfig = proxyJump[index];
       const hopConnectConfig = {
@@ -1815,7 +1937,12 @@ export default class SshOpsService extends TypertRemoteService {
           // a possibly re-provisioned or impersonated server: stop retrying and
           // let the operator decide (forget the key or investigate).
           const code = connected.error?.code;
-          if (code === "host-key-mismatch" || code === "host-key-unseen" || code === "host-key-error") {
+          // Permanent failures must not be retried forever. host-key problems
+          // were already here; the proxy codes join them because a rejected
+          // credential or a policy refusal will be rejected again — retrying it
+          // every 30s is exactly the lockout risk the design warns about.
+          if (code === "host-key-mismatch" || code === "host-key-unseen" || code === "host-key-error"
+            || code === "proxy-auth" || code === "proxy-refused" || code === "connect-cancelled") {
             for (const waiter of record.reconnectWaiters.splice(0)) waiter(false);
             return;
           }
@@ -1942,10 +2069,11 @@ export default class SshOpsService extends TypertRemoteService {
     const refs = shared ? sharedCredentialRefs(record.credentialId) : profileCredentialRefs(profileId);
     const primaryRef = record.authKind === "password" ? refs.password : refs.privateKey;
     const secondaryRef = record.authKind === "password" ? refs.privateKey : refs.password;
-    const [primary, passphrase, secondary] = await Promise.all([
+    const [primary, passphrase, secondary, proxyPassword] = await Promise.all([
       this.ctx.credentials.describe(credentialRef(primaryRef)),
       this.ctx.credentials.describe(credentialRef(refs.passphrase)),
-      this.ctx.credentials.describe(credentialRef(secondaryRef))
+      this.ctx.credentials.describe(credentialRef(secondaryRef)),
+      this.ctx.credentials.describe(credentialRef(profileProxyPasswordRef(profileId)))
     ]);
     const connected = [...this.connections.values()].some((connection) => connection.profileId === profileId);
     const group = record.groupId === null ? undefined : this.requireGroupTable().get(record.groupId);
@@ -1965,6 +2093,8 @@ export default class SshOpsService extends TypertRemoteService {
       defaultProjectPath: record.defaultProjectPath ?? null,
       loginCommand: record.loginCommand ?? null,
       execPolicy: ["standard", "custom", "allowAll"].includes(record.execPolicy) ? record.execPolicy : null,
+      proxy: record.proxy ?? null,
+      proxyPasswordConfigured: proxyPassword.configured,
       groupId: group === undefined ? null : record.groupId,
       groupName: group?.name ?? null,
       credentialConfigured: primary.configured,
@@ -2160,6 +2290,12 @@ export default class SshOpsService extends TypertRemoteService {
       const execPolicy = Object.hasOwn(request, "execPolicy")
         ? request.execPolicy
         : (previous?.execPolicy ?? null);
+      // Explicit null clears the proxy; an omitted field keeps the stored one.
+      const proxy = Object.hasOwn(request, "proxy") ? (request.proxy ?? null) : (previous?.proxy ?? null);
+      // A removed or replaced proxy must not keep the old password: leaving it
+      // behind means the next proxy silently receives the previous proxy's
+      // credential. Replacing is detected by identity, not just by "was null".
+      const proxyChanged = !sameProxy(proxy, previous?.proxy ?? null);
       const seenJumpProfiles = new Set();
       for (const hop of proxyJump) {
         if (hop.profileId) {
@@ -2186,6 +2322,7 @@ export default class SshOpsService extends TypertRemoteService {
         defaultProjectPath,
         loginCommand,
         execPolicy: ["standard", "custom", "allowAll"].includes(execPolicy) ? execPolicy : null,
+        proxy,
         proxyJump,
         groupId,
         createdAt: previous?.createdAt ?? now,
@@ -2204,11 +2341,18 @@ export default class SshOpsService extends TypertRemoteService {
         this.defaultUsername = record.username;
         await this.patchSettingsRecord((previous) => ({ ...previous, defaultUsername: record.username }));
       } catch {}
+      // Applied after the record is stored so a failed write leaves the old
+      // secret consistent with the old record. Only a resource that HAD a proxy
+      // can have a stale password, and an unchanged proxy keeps it: profileSave
+      // never carries the secret itself (the client writes it separately).
+      if ((previous?.proxy ?? null) !== null && (proxy === null || proxyChanged)) {
+        try { await this.ctx.credentials.unset(credentialRef(profileProxyPasswordRef(profileId))); } catch {}
+      }
       return {
         ok: true,
         value: {
           profile: await this.profilePublic(profileId, record),
-          credentialRefs: { ...(record.credentialId ? sharedCredentialRefs(record.credentialId) : profileCredentialRefs(profileId)), proxyJumpPasswords: (record.proxyJump ?? []).map((_, index) => profileJumpPasswordRef(profileId, index)), proxyJumpPrivateKeys: (record.proxyJump ?? []).map((_, index) => profileJumpPrivateKeyRef(profileId, index)), proxyJumpPassphrases: (record.proxyJump ?? []).map((_, index) => profileJumpPassphraseRef(profileId, index)) }
+          credentialRefs: { ...(record.credentialId ? sharedCredentialRefs(record.credentialId) : profileCredentialRefs(profileId)), proxyPassword: profileProxyPasswordRef(profileId), proxyJumpPasswords: (record.proxyJump ?? []).map((_, index) => profileJumpPasswordRef(profileId, index)), proxyJumpPrivateKeys: (record.proxyJump ?? []).map((_, index) => profileJumpPrivateKeyRef(profileId, index)), proxyJumpPassphrases: (record.proxyJump ?? []).map((_, index) => profileJumpPassphraseRef(profileId, index)) }
         }
       };
     } catch (error) {
@@ -2224,7 +2368,7 @@ export default class SshOpsService extends TypertRemoteService {
       const refs = profileCredentialRefs(request.profileId);
       // Only names derived from this resource id are ever removed. A live SSH
       // transport keeps running; deletion only forgets future quick-connect.
-      await Promise.all([...Object.values(refs), ...Array.from({ length: 8 }, (_, index) => [profileJumpPasswordRef(request.profileId, index), profileJumpPrivateKeyRef(request.profileId, index), profileJumpPassphraseRef(request.profileId, index)]).flat()].map(async (ref) => await this.ctx.credentials.unset(credentialRef(ref))));
+      await Promise.all([...Object.values(refs), profileProxyPasswordRef(request.profileId), ...Array.from({ length: 8 }, (_, index) => [profileJumpPasswordRef(request.profileId, index), profileJumpPrivateKeyRef(request.profileId, index), profileJumpPassphraseRef(request.profileId, index)]).flat()].map(async (ref) => await this.ctx.credentials.unset(credentialRef(ref))));
       await table.delete(request.profileId);
       // A remote-workspace binding without its resource is unmanageable: the
       // editor only lists bindings of an existing resource, so an orphan row
@@ -2321,6 +2465,7 @@ export default class SshOpsService extends TypertRemoteService {
         readyTimeout: request.readyTimeout,
         retries: request.retries,
         auth: targetAuth,
+        ...(record.proxy ? { proxy: record.proxy } : {}),
         ...(proxyJump.length > 0 ? { proxyJump } : {})
       }, request.profileId, diagnostic);
     } catch (error) {
@@ -2334,7 +2479,7 @@ export default class SshOpsService extends TypertRemoteService {
     try {
       const connected = await this.profileConnect({ profileId, readyTimeout: 7000, retries: 0 }, diagnostic);
       if (!connected.ok) {
-        const knownCode = ["no-profile", "credential-missing", "jump-cycle", "host-key-mismatch", "host-key-unseen", "host-key-error"].includes(connected.error.code)
+        const knownCode = ["no-profile", "credential-missing", "jump-cycle", "host-key-mismatch", "host-key-unseen", "host-key-error", "proxy-auth", "proxy-refused", "proxy-unreachable"].includes(connected.error.code)
           ? connected.error.code : "connect-failed";
         diagnostic.mark(diagnostic.stage, "failed", knownCode);
       } else {
@@ -2391,6 +2536,10 @@ export default class SshOpsService extends TypertRemoteService {
         cancelled += 1;
         try { for (const hop of record.hops) { hop.end(); } } catch {}
         record.hops = [];
+        // The proxy handshake is not an ssh2 client yet: without this the
+        // cancellation only takes effect when the connect timeout fires.
+        try { record.pendingSocket?.destroy?.(); } catch {}
+        record.pendingSocket = undefined;
         try { record.client?.end(); } catch {}
       }
       return { ok: true, value: { cancelled } };
@@ -3339,6 +3488,9 @@ export default class SshOpsService extends TypertRemoteService {
       this.activeConnectionId = null;
     }
     try { conn.client.end(); } catch {}
+    // A disconnect during the proxy handshake has no ssh2 client to end yet.
+    try { conn.pendingSocket?.destroy?.(); } catch {}
+    conn.pendingSocket = undefined;
     for (const hop of conn.hops ?? []) { try { hop.end(); } catch {} }
     conn.hops = [];
     return { ok: true, value: { disconnected: true } };

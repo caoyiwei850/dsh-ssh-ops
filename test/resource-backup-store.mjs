@@ -33,12 +33,13 @@ async function source() {
   await s.credentials.put(shared, { name: "Shared", authKind: "password" });
   await s.ctx.credentials.set(credentialRef(refName(shared, "SHARED_")), "secret-shared");
   await s.profiles.put(first, { name: "Jump", host: "host-a", port: 22, username: "ops", authKind: "password", groupId: group, credentialId: shared, proxyJump: [] });
-  await s.profiles.put(second, { name: "App", host: "host-b", port: 2200, username: "root", authKind: "password", groupId: group, proxyJump: [{ profileId: first }, { host: "legacy-hop", port: 22, username: "ops", authKind: "password" }], defaultProjectPath: "/srv/app", agentForward: true });
+  await s.profiles.put(second, { name: "App", host: "host-b", port: 2200, username: "root", authKind: "password", groupId: group, proxyJump: [{ profileId: first }, { host: "legacy-hop", port: 22, username: "ops", authKind: "password" }], defaultProjectPath: "/srv/app", agentForward: true, proxy: { type: "socks5", host: "proxy.corp", port: 1080, username: "svc" } });
   await s.ctx.credentials.set(credentialRef(refName(second)), "secret-own");
   const stem = `DSH_SSH_OPS_${second.replaceAll("-", "").toUpperCase()}`;
   await s.ctx.credentials.set(credentialRef(`${stem}_PRIVATE_KEY`), "test-private-key");
   await s.ctx.credentials.set(credentialRef(`${stem}_PASSPHRASE`), "key-passphrase");
   await s.ctx.credentials.set(credentialRef(`${stem}_JUMP_1_PASSWORD`), "legacy-hop-password");
+  await s.ctx.credentials.set(credentialRef(`${stem}_PROXY_PASSWORD`), "proxy-password");
   return s;
 }
 
@@ -67,6 +68,8 @@ test("encrypted backup restores groups, credentials and jump references without 
   assert.equal((await dest.ctx.credentials.resolve(credentialRef(`${stem}_PRIVATE_KEY`))).value, "test-private-key");
   assert.equal((await dest.ctx.credentials.resolve(credentialRef(`${stem}_PASSPHRASE`))).value, "key-passphrase");
   assert.equal((await dest.ctx.credentials.resolve(credentialRef(`${stem}_JUMP_1_PASSWORD`))).value, "legacy-hop-password");
+  assert.deepEqual(app[1].proxy, { type: "socks5", host: "proxy.corp", port: 1080, username: "svc" }, "proxy config survives a backup round trip");
+  assert.equal((await dest.ctx.credentials.resolve(credentialRef(`${stem}_PROXY_PASSWORD`))).value, "proxy-password", "proxy password survives a backup round trip");
   assert.equal((await dest.ctx.credentials.resolve(credentialRef(refName(jump[1].credentialId, "SHARED_")))).value, "secret-shared");
 });
 
@@ -147,4 +150,23 @@ test("skip duplicates reuses an equivalent jump but keeps the backup jump when c
     assert.equal(app.proxyJump[0].profileId === jumpId, !changed);
     assert.equal(target.credentials.entries().length, changed ? 2 : 1);
   }
+});
+
+// ── the outbound proxy is part of a resource's identity ────────────────────
+// A resource that reaches the same host through a different proxy is a
+// different resource: skipping it as a duplicate would leave the archive's
+// route unapplied on the machine that imported it.
+test("a different proxy makes a resource distinct when skipping duplicates", async () => {
+  const original = await source();
+  const target = service();
+  await target.profiles.put("55555555-5555-4555-8555-555555555555", {
+    name: "App", host: "host-b", port: 2200, username: "root", authKind: "password",
+    proxyJump: [], proxy: { type: "socks5", host: "new-proxy", port: 1080 }
+  });
+  const preview = await SshOpsService.prototype.resourceBackupPreview.call(target, {
+    password: "long secure passphrase",
+    archive: (await SshOpsService.prototype.resourceBackupExport.call(original, { password: "long secure passphrase" })).value.archive
+  });
+  assert.equal(preview.ok, true);
+  assert.equal(preview.value.duplicates.includes("App"), false, "a different proxy must not count as the same resource");
 });

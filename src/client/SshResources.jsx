@@ -65,6 +65,15 @@ function emptyForm(defaultUsername) {
     defaultProjectPath: "",
     loginCommand: "",
     execPolicy: "",
+    // Outbound proxy (empty type = direct connection). The password is written
+    // straight to the credential store and never kept in component state after
+    // save, matching the SSH secret fields above.
+    proxyType: "",
+    proxyHost: "",
+    proxyPort: "",
+    proxyUsername: "",
+    proxySecret: "",
+    clearProxySecret: false,
     proxyJump: [],
     secret: "",
     passphrase: "",
@@ -92,6 +101,10 @@ function profileToForm(profile) {
     defaultProjectPath: profile.defaultProjectPath ?? "",
     loginCommand: profile.loginCommand ?? "",
     execPolicy: profile.execPolicy ?? "",
+    proxyType: profile.proxy?.type ?? "",
+    proxyHost: profile.proxy?.host ?? "",
+    proxyPort: profile.proxy ? String(profile.proxy.port) : "",
+    proxyUsername: profile.proxy?.username ?? "",
     proxyJump: (profile.proxyJump ?? []).map((hop) => ({ ...hop, authKind: hop.authKind ?? "credential", password: "", privateKey: "", passphrase: "" }))
   };
 }
@@ -191,6 +204,13 @@ function ResourceEditor({ initial, groups, profiles, sharedCredentials = [], cre
       setError(t("请选择每台跳板服务器"));
       return;
     }
+    if (form.proxyType) {
+      const port = Number(form.proxyPort);
+      if (!form.proxyHost.trim() || !Number.isInteger(port) || port < 1 || port > 65535) {
+        setError(t("请填写代理地址和 1-65535 之间的端口"));
+        return;
+      }
+    }
     setBusy(true);
     setError(null);
     try {
@@ -219,6 +239,14 @@ function ResourceEditor({ initial, groups, profiles, sharedCredentials = [], cre
         defaultProjectPath: form.defaultProjectPath.trim() || null,
         loginCommand: form.loginCommand.trim() || null,
         execPolicy: form.execPolicy || null,
+        proxy: form.proxyType
+          ? {
+              type: form.proxyType,
+              host: form.proxyHost.trim(),
+              port: Number(form.proxyPort),
+              ...(form.proxyUsername.trim() ? { username: form.proxyUsername.trim() } : {})
+            }
+          : null,
         proxyJump: form.proxyJump.map((hop) => ({ profileId: hop.profileId }))
       });
       const primaryRef = form.authKind === "password" ? saved.credentialRefs.password : saved.credentialRefs.privateKey;
@@ -228,6 +256,23 @@ function ResourceEditor({ initial, groups, profiles, sharedCredentials = [], cre
         if (form.passphrase) await credentialWrite(credentials, saved.credentialRefs.passphrase, form.passphrase);
         else if (form.clearPassphrase) await credentialUnset(credentials, saved.credentialRefs.passphrase);
       }
+      // Proxy password: same rule as the SSH secrets — written only when the
+      // operator typed one, cleared only when they asked to clear it.
+      // Removing the proxy must not leave its password behind: the clear
+      // checkbox disappears once the type is empty, so clear it here as well.
+      // A password belongs to ONE proxy endpoint. Keeping it when the operator
+      // points the resource at a different proxy would send proxy A's secret to
+      // proxy B — a third party — and the placeholder ("leave empty to keep it")
+      // makes that silent.
+      const proxyIdentityChanged = initial !== undefined
+        && (initial.proxy?.type ?? "") + "|" + (initial.proxy?.host ?? "") + "|" + (initial.proxy?.port ?? "") + "|" + (initial.proxy?.username ?? "")
+          !== form.proxyType + "|" + form.proxyHost.trim() + "|" + (form.proxyType ? String(Number(form.proxyPort)) : "") + "|" + form.proxyUsername.trim();
+      // Order matters: without a proxy, or against a different endpoint, the
+      // typed value belongs to a configuration that no longer exists. Checking
+      // "did they type something" first would store it as an orphan.
+      if (!form.proxyType || proxyIdentityChanged) await credentialUnset(credentials, saved.credentialRefs.proxyPassword);
+      else if (form.proxySecret.trim()) await credentialWrite(credentials, saved.credentialRefs.proxyPassword, form.proxySecret);
+      else if (form.clearProxySecret) await credentialUnset(credentials, saved.credentialRefs.proxyPassword);
       // Optional second factor for dual-factor devices (AuthenticationMethods
       // password,publickey or the reverse): stored in the opposite-kind slot.
       const secondaryRef = form.authKind === "password" ? saved.credentialRefs.privateKey : saved.credentialRefs.password;
@@ -319,6 +364,26 @@ function ResourceEditor({ initial, groups, profiles, sharedCredentials = [], cre
               {form.profileId
                 ? <ResourceWorkspaces api={api} profileId={form.profileId} projectPath={form.defaultProjectPath} />
                 : <div style={styles.advNotice}>{t("远程工作区需要先保存这台服务器——保存后回到「高级选项」即可把工作区绑定到它的目录。")}</div>}
+            </div>
+            <div style={{ gridColumn: "span 2", minWidth: 0 }}>
+              <Field label={t("网络代理（可选）")} hint={t("作用于本资源建立的第一条连接：有跳板机时是第一台跳板。")}>
+                <div style={{ display: "grid", gap: 6 }}>
+                  <select value={form.proxyType} onChange={set("proxyType")} style={styles.input}>
+                    <option value="">{t("不使用代理")}</option>
+                    <option value="socks5">SOCKS5</option>
+                    <option value="http">HTTP CONNECT</option>
+                  </select>
+                  {form.proxyType && <>
+                    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr)", gap: 6 }}>
+                      <input value={form.proxyHost} onChange={set("proxyHost")} placeholder={t("代理地址，如 127.0.0.1")} style={styles.input} />
+                      <input value={form.proxyPort} onChange={set("proxyPort")} placeholder={form.proxyType === "socks5" ? "1080" : "8080"} inputMode="numeric" style={styles.input} />
+                    </div>
+                    <input value={form.proxyUsername} onChange={set("proxyUsername")} placeholder={t("代理用户名（可选，无需认证可留空）")} style={styles.input} />
+                    <input type="password" value={form.proxySecret} onChange={set("proxySecret")} placeholder={initial?.proxyPasswordConfigured ? t("已保存代理密码；留空保持不变") : t("代理密码（可选）")} style={styles.input} />
+                    {initial?.proxyPasswordConfigured && <Check label={t("清除已保存的代理密码")} checked={form.clearProxySecret} onChange={set("clearProxySecret")} />}
+                  </>}
+                </div>
+              </Field>
             </div>
             <Field label={t("主机指纹校验")}>
               <select value={form.hostKeyMode} onChange={set("hostKeyMode")} style={styles.input}>

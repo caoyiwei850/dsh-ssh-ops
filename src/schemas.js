@@ -309,7 +309,9 @@ const profileMetadataSchema = z.object({
   // field existed): forward the local ssh-agent so a terminal on this server
   // can authenticate onward with the local keys.
   agentForward: z.boolean().default(false),
-  downloadRemoteHash: z.boolean().optional()
+  downloadRemoteHash: z.boolean().optional(),
+  // Optional outbound proxy (null / absent = direct connection).
+  proxy: proxyConfigSchema.nullable().optional()
 });
 
 export const profileSaveRequestSchema = profileMetadataSchema.extend({
@@ -329,6 +331,8 @@ export const profileCredentialRefsSchema = z.object({
   password: z.string(),
   privateKey: z.string(),
   passphrase: z.string(),
+  // Per-profile proxy password slot (absent for resources without a proxy).
+  proxyPassword: z.string().optional(),
   proxyJumpPasswords: z.array(z.string()).optional(),
   proxyJumpPrivateKeys: z.array(z.string()).optional(),
   proxyJumpPassphrases: z.array(z.string()).optional()
@@ -350,7 +354,9 @@ export const profileInfoSchema = profileMetadataSchema.extend({
   proxyJump: z.array(savedJumpSchema),
   defaultProjectPath: projectDirectorySchema.nullable(),
   loginCommand: loginCommandSchema.nullable(),
-  execPolicy: execPolicyModeSchema.nullable()
+  execPolicy: execPolicyModeSchema.nullable(),
+  proxy: proxyConfigSchema.nullable(),
+  proxyPasswordConfigured: z.boolean()
 });
 
 const credentialInfoSchema = z.object({ credentialId: credentialIdSchema, name: z.string(), authKind: profileAuthKindSchema, credentialConfigured: z.boolean(), passphraseConfigured: z.boolean(), secondaryConfigured: z.boolean() });
