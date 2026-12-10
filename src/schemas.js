@@ -241,9 +241,26 @@ export const profileMentionListResultSchema = resultSchema(z.object({ profiles: 
   username: z.string(), connectionId: z.string().nullable()
 })) }));
 export const profileConnectionStatusResultSchema = resultSchema(z.object({ profileIds: z.array(z.string().uuid()) }));
+// Outbound proxy for the FIRST TCP dial of a connection — the target itself
+// when there is no jump chain, otherwise the first jump host. This mirrors
+// OpenSSH's ProxyCommand semantics: the proxy wraps the connection this host
+// initiates; later hops travel inside that transport and ignore it.
+//
+// The password is deliberately absent: it lives in the host credential store
+// under the per-profile ref DSH_SSH_OPS_<STEM>_PROXY_PASSWORD, so neither the
+// saved record, the backup payload nor any tool result can carry it.
+export const proxyConfigSchema = z.object({
+  type: z.enum(["socks5", "http"]),
+  host: z.string().min(1).max(255),
+  port: z.number().int().min(1).max(65535),
+  username: z.string().min(1).max(128).optional()
+}).strict();
+
 const openSshPreviewEntrySchema = z.object({
   name: z.string(), host: z.string(), username: z.string(), port: z.number().int(),
-  hops: z.array(z.string()), issues: z.array(z.string()), unsupported: z.boolean(), existing: z.boolean(), authKind: z.enum(["key", "password"])
+  hops: z.array(z.string()), issues: z.array(z.string()), unsupported: z.boolean(), existing: z.boolean(), authKind: z.enum(["key", "password"]),
+  // Present when a standard ProxyCommand form was recognised on import.
+  proxy: proxyConfigSchema.nullable().optional()
 });
 export const openSshImportRequestSchema = z.object({
   selection: z.object({

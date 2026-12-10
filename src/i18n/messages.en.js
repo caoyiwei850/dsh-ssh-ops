@@ -602,6 +602,7 @@ export const en = {
   "所有服务器": "All servers",
   "填入快捷命令失败：${error?.message ?? String(error)}": "Filling in the snippet failed: ${error?.message ?? String(error)}",
   "跳板机（ProxyJump）": "Jump host (ProxyJump)",
+  "代理": "Proxy",
   "跳板链不能包含当前服务器或重复服务器": "The jump chain cannot contain the current server or duplicate servers",
   "跳到 offset ${hit.offset}": "Jump to offset ${hit.offset}",
   "停止": "Stop",

@@ -4,6 +4,168 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
 export const SSH_IMPORT_LIMIT = 500;
+
+/**
+ * ProxyCommand is an arbitrary shell command; OpenSSH has no proxy directive of
+ * its own, so importing "the proxy from ssh config" can only be a best-effort
+ * parse of the standard idioms. Only shapes whose meaning is unambiguous are
+ * accepted; anything else stays unsupported instead of being guessed, and the
+ * command is NEVER executed.
+ *
+ * Recognised (the two forms every guide shows for a SOCKS5 / HTTP CONNECT
+ * proxy, plus their option-order and toolbox variants):
+ *   nc -X 5 -x HOST:PORT %h %p              socks5
+ *   nc -X connect -x HOST:PORT %h %p        http
+ *   ncat --proxy HOST:PORT --proxy-type socks5 %h %p
+ *   ncat --proxy HOST:PORT --proxy-type http %h %p
+ *   connect -S HOST:PORT %h %p              socks5
+ *   connect -H HOST:PORT %h %p              http
+ *   corkscrew HOST PORT %h %p               http
+ */
+export function parseProxyCommand(command) {
+  if (typeof command !== "string") return null;
+  const tokens = tokenizeProxyCommand(command);
+  if (tokens === null || tokens.length < 4) return null;
+  // Every accepted form substitutes the target last: `%h %p`.
+  if (tokens[tokens.length - 2] !== "%h" || tokens[tokens.length - 1] !== "%p") return null;
+  const argv = tokens.slice(0, -2);
+  const tool = argv[0].split(/[\\/]/).pop().toLowerCase();
+  // Credentials embedded in the proxy address are deliberately not imported:
+  // they would land in the saved record and in every backup. Ask the operator.
+  if (argv.some((token) => token.includes("@") && token.includes(":"))) return null;
+
+  if (tool === "nc" || tool === "netcat") return parseNetcatCommand(argv);
+  if (tool === "ncat") return parseNcatCommand(argv);
+  if (tool === "connect") return parseConnectCommand(argv);
+  if (tool === "corkscrew") return parseCorkscrewCommand(argv);
+  return null;
+}
+
+function parseNetcatCommand(argv) {
+  let protocol = null;
+  let endpoint = null;
+  for (let index = 1; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === "-X") {
+      const value = argv[++index];
+      if (value === "5") protocol = "socks5";
+      else if (value === "connect") protocol = "http";
+      else return null;
+    } else if (token === "-x") {
+      endpoint = hostPort(argv[++index]);
+    } else {
+      return null; // unknown flag: not one of the standard shapes
+    }
+  }
+  return protocol === null || endpoint === null
+    ? null
+    : { type: protocol, host: endpoint.host, port: endpoint.port };
+}
+
+function parseNcatCommand(argv) {
+  let endpoint = null;
+  let protocol = null;
+  for (let index = 1; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === "--proxy") {
+      endpoint = hostPort(argv[++index]);
+    } else if (token === "--proxy-type") {
+      const value = argv[++index];
+      if (value === "socks5") protocol = "socks5";
+      else if (value === "http") protocol = "http";
+      else return null;
+    } else {
+      return null;
+    }
+  }
+  return protocol === null || endpoint === null
+    ? null
+    : { type: protocol, host: endpoint.host, port: endpoint.port };
+}
+
+function parseConnectCommand(argv) {
+  let endpoint = null;
+  let protocol = null;
+  for (let index = 1; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === "-S") {
+      protocol = "socks5";
+      endpoint = hostPort(argv[++index]);
+    } else if (token === "-H") {
+      protocol = "http";
+      endpoint = hostPort(argv[++index]);
+    } else {
+      return null;
+    }
+  }
+  return protocol === null || endpoint === null
+    ? null
+    : { type: protocol, host: endpoint.host, port: endpoint.port };
+}
+
+function parseCorkscrewCommand(argv) {
+  if (argv.length !== 3) return null;
+  const port = Number(argv[2]);
+  if (!/^\d{1,5}$/.test(argv[2]) || port < 1 || port > 65535) return null;
+  const host = argv[1];
+  if (host.length === 0 || host.length > 255 || /[\s:@]/.test(host)) return null;
+  return { type: "http", host, port };
+}
+
+/** Split a ProxyCommand into arguments; null when the quoting is malformed. */
+function tokenizeProxyCommand(command) {
+  const tokens = [];
+  let current = "";
+  let quoted = false;
+  let started = false;
+  for (const character of command) {
+    if (character === '"') {
+      quoted = !quoted;
+      started = true;
+      continue;
+    }
+    if (!quoted && /\s/.test(character)) {
+      if (started) {
+        tokens.push(current);
+        current = "";
+        started = false;
+      }
+      continue;
+    }
+    current += character;
+    started = true;
+  }
+  if (quoted || !started) return null;
+  tokens.push(current);
+  return tokens;
+}
+
+/** `HOST:PORT`, also accepting `[v6addr]:PORT`; null when not a valid endpoint. */
+function hostPort(text) {
+  if (typeof text !== "string" || text.length === 0 || text.length > 300) return null;
+  let host;
+  let portText;
+  if (text.startsWith("[")) {
+    const end = text.indexOf("]");
+    if (end < 0 || text[end + 1] !== ":") return null;
+    host = text.slice(1, end);
+    portText = text.slice(end + 2);
+  } else {
+    const at = text.lastIndexOf(":");
+    if (at <= 0) return null;
+    host = text.slice(0, at);
+    portText = text.slice(at + 1);
+    // An unbracketed IPv6 literal is ambiguous in host:port form; the bracket
+    // form above is the only spelling accepted.
+    if (host.includes(":")) return null;
+  }
+  if (!/^\d{1,5}$/.test(portText)) return null;
+  const port = Number(portText);
+  if (port < 1 || port > 65535) return null;
+  if (host.length === 0 || host.length > 255 || /[\s@\\]/.test(host)) return null;
+  return { host, port };
+}
+
 const CONFIG_BYTES = 1024 * 1024;
 
 function matcher(pattern) {
@@ -118,7 +280,10 @@ export async function scanOpenSshConfig({ home = homedir(), username = userInfo(
       } else if (key === "host") {
         active = matches(name);
       } else if (active && values.length && !settings.has(key)) {
-        settings.set(key, values[0]);
+        // ProxyCommand is a whole command line, not a single value: joining the
+        // tokens is what the proxy parser needs. Every other option is
+        // single-valued (OpenSSH: first obtained value wins).
+        settings.set(key, key === "proxycommand" ? values.join(" ") : values[0]);
       }
     }
 
@@ -129,14 +294,19 @@ export async function scanOpenSshConfig({ home = homedir(), username = userInfo(
     const validPort = Number.isInteger(port) && port >= 1 && port <= 65535;
     const jump = settings.get("proxyjump") ?? "none";
     const hops = jump.toLowerCase() === "none" ? [] : jump.split(",");
-    const proxy = settings.get("proxycommand");
+    const proxyCommand = settings.get("proxycommand");
+    // `ProxyCommand none` is the documented way to disable it; only a real
+    // command is parsed, and only the standard shapes are recognised.
+    const proxy = proxyCommand !== undefined && proxyCommand.toLowerCase() !== "none"
+      ? parseProxyCommand(proxyCommand)
+      : null;
     const issues = [];
     if (!host || host.length > 255 || /[%\s]/.test(host)) issues.push("HostName");
     if (!user || user.length > 128 || /[%\s]/.test(user)) issues.push("User");
     if (!validPort) issues.push("Port");
-    if (proxy && proxy.toLowerCase() !== "none") issues.push("ProxyCommand");
+    if (proxyCommand !== undefined && proxyCommand.toLowerCase() !== "none" && proxy === null) issues.push("ProxyCommand");
     if (settings.get("canonicalizehostname") && settings.get("canonicalizehostname").toLowerCase() !== "no") issues.push("CanonicalizeHostname");
     if (hops.length > 8 || hops.some((hop) => !/^[\w.-]+$/.test(hop))) issues.push("ProxyJump");
-    return { name, host, username: user, port: validPort ? port : 22, hops, issues, unsupported: issues.length > 0, authKind: settings.has("identityfile") ? "key" : "password" };
+    return { name, host, username: user, port: validPort ? port : 22, hops, issues, unsupported: issues.length > 0, authKind: settings.has("identityfile") ? "key" : "password", ...(proxy === null ? {} : { proxy }) };
   });
 }

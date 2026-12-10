@@ -2087,6 +2087,10 @@ export default class SshOpsService extends TypertRemoteService {
         const result = await this.profileSave({
           name: entry.name, host: entry.host, port: entry.port, username: entry.username, authKind: entry.authKind,
           groupId: request.selection.groupId,
+          // A standard ProxyCommand shape becomes a real proxy config; the
+          // proxy password (if the proxy needs one) is filled in afterwards in
+          // the resource editor — the import never carries a secret.
+          ...(entry.proxy ? { proxy: entry.proxy } : {}),
           proxyJump: entry.hops.map((hop) => ({ profileId: available.get(key(hop)) }))
         });
         if (result.ok) {

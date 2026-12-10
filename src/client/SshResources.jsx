@@ -465,6 +465,7 @@ function OpenSshImportDialog({ api, groups, profiles, onClose, onImported }) {
           {entry.name} · {entry.username}@{entry.host}:{entry.port}
           {entry.hops.length > 0 && <> · {entry.hops.join(" → ")}</>}
           {entry.existing && <> · {t("已存在")}</>}
+          {entry.proxy && <> · {t("代理")} {entry.proxy.type === "socks5" ? "SOCKS5" : "HTTP CONNECT"} {entry.proxy.host}:{entry.proxy.port}</>}
           {entry.unsupported && <> · {t("配置暂不支持")} · {entry.issues.join(", ")}</>}
           {!entry.existing && !entry.unsupported && <> · {entry.authKind === "key" ? t("需补填私钥") : t("需补填密码")}</>}
           {!entry.existing && missingHops(entry).length > 0 && <> · {t("缺少可用跳板：")} {missingHops(entry).join(", ")}</>}
