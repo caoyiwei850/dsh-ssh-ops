@@ -45,7 +45,9 @@ assert.equal(profileInfoSchema.parse({
   connected: false, credentialId: null, credentialName: null, proxyJump: [],
   defaultProjectPath: "/srv/apps/api",
   execPolicy: null,
-  loginCommand: null
+  loginCommand: null,
+  proxy: null,
+  proxyPasswordConfigured: false
 }).defaultProjectPath, "/srv/apps/api");
 
 // ── every stored record must survive the boot-time schema check ──

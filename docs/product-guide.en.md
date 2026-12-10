@@ -106,6 +106,7 @@ Useful advanced options (in the collapsed "Advanced options" section of the form
 - **Login command**: replaces the default shell as the terminal session (e.g. `bash -l` when the default shell is incompatible, or to make `tmux attach` your login session);
 - **Jump host**: pick another saved server as the proxy, up to 8 hops;
 - **SSH Agent forwarding**: lets you keep logging into deeper machines from the jump host using your local keys;
+- **Network proxy**: pick SOCKS5 or HTTP CONNECT and fill in the proxy address, port and optional username/password. Use it when only a proxy reaches the target; it wraps the first connection this resource opens (the first jump host when a chain is configured), and the password lives only in the host credential store;
 - **Two-factor authentication**: when a device demands `password,publickey` combined authentication, configure a second factor of the opposite type.
 
 Click "**Connect and open**" on the card — the terminal opens on the right. Done.

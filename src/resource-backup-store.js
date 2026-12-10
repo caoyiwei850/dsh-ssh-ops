@@ -9,7 +9,9 @@ const uuid = z.string().uuid();
 const secretsSchema = z.object({
   password: z.string().max(1024 * 1024).optional(),
   privateKey: z.string().max(1024 * 1024).optional(),
-  passphrase: z.string().max(1024 * 1024).optional()
+  passphrase: z.string().max(1024 * 1024).optional(),
+  // Outbound proxy password (per profile). Old archives simply lack the key.
+  proxyPassword: z.string().max(1024 * 1024).optional()
 }).strict();
 const savedSchema = z.object({
   version: z.literal(1),
@@ -22,7 +24,7 @@ const savedSchema = z.object({
 function refs(id, shared = false, jump) {
   const stem = id.replaceAll("-", "").toUpperCase();
   const prefix = `DSH_SSH_OPS_${shared ? "SHARED_" : ""}${stem}${jump === undefined ? "" : `_JUMP_${jump}`}`;
-  return { password: `${prefix}_PASSWORD`, privateKey: `${prefix}_PRIVATE_KEY`, passphrase: `${prefix}_PASSPHRASE` };
+  return { password: `${prefix}_PASSWORD`, privateKey: `${prefix}_PRIVATE_KEY`, passphrase: `${prefix}_PASSPHRASE`, proxyPassword: `${prefix}_PROXY_PASSWORD` };
 }
 
 async function readSecrets(credentials, names) {
@@ -96,7 +98,17 @@ function assertCompatibleFingerprints(data, knownHosts) {
   }
 }
 
-const identity = (profile) => JSON.stringify([profile.name.trim().toLowerCase(), profile.host.trim().toLowerCase(), profile.port ?? 22, profile.username]);
+// The outbound proxy is part of a resource's identity: two resources that
+// differ only in how they reach the host are different resources, and an
+// import that skipped one would leave the archive's route unapplied. The
+// comparison itself lives in profile-connection.js so it cannot drift from the
+// reuse check.
+const proxyIdentity = (proxy) => proxy == null
+  ? null
+  : [proxy.type, proxy.host.toLowerCase(), proxy.port, proxy.username ?? ""];
+// Note: kept as a value (not a boolean) so it can go into the identity tuple;
+// the field list mirrors sameProxy() and must stay in sync with it.
+const identity = (profile) => JSON.stringify([profile.name.trim().toLowerCase(), profile.host.trim().toLowerCase(), profile.port ?? 22, profile.username, proxyIdentity(profile.proxy)]);
 
 export function previewResourceBackup(service, input) {
   const data = validateBackup(savedSchema.parse(input));

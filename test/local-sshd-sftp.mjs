@@ -66,7 +66,7 @@ try {
   diagnosticService.knownHosts = { get: () => undefined, record: async () => { ++savedFingerprints; } };
   const report = (await diagnosticService.profileDiagnose({ profileId: "fixture" })).value;
   const stages = Object.fromEntries(report.stages.map((item) => [item.stage, item.status]));
-  assert.deepEqual(stages, { configuration: "ok", jump: "not-run", network: "ok", fingerprint: "unrecorded", handshake: "ok", authentication: "ok", terminal: "ok", sftp: "ok" });
+  assert.deepEqual(stages, { configuration: "ok", proxy: "not-run", jump: "not-run", network: "ok", fingerprint: "unrecorded", handshake: "ok", authentication: "ok", terminal: "ok", sftp: "ok" });
   password = "bad-password-do-not-copy";
   const failed = (await diagnosticService.profileDiagnose({ profileId: "fixture" })).value;
   assert.ok(failed.stages.some((item) => item.stage === "authentication" && item.status === "failed"));

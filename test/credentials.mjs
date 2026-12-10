@@ -40,6 +40,35 @@ function fakeTable(entries = []) {
   };
 }
 
+// ── outbound proxy: persisted as config, password only in the vault ────────
+{
+  const service = makeService();
+  const table = fakeTable();
+  service.requireProfileTable = () => table;
+  const saved = await service.profileSave({
+    name: "proxied", host: "10.0.0.9", username: "root", authKind: "password",
+    proxy: { type: "socks5", host: "proxy.corp", port: 1080, username: "svc" }
+  });
+  assert.equal(saved.ok, true);
+  assert.deepEqual(saved.value.profile.proxy, { type: "socks5", host: "proxy.corp", port: 1080, username: "svc" });
+  assert.equal(saved.value.profile.proxyPasswordConfigured, false, "no password stored yet");
+  assert.deepEqual(table.entries()[0][1].proxy, { type: "socks5", host: "proxy.corp", port: 1080, username: "svc" }, "the proxy config is plain metadata");
+  assert.ok(!("password" in table.entries()[0][1].proxy), "the saved record never carries the proxy password");
+  assert.ok(saved.value.credentialRefs.proxyPassword.endsWith("_PROXY_PASSWORD"));
+
+  await service.ctx.credentials.set(saved.value.credentialRefs.password, "ssh-secret");
+  await service.ctx.credentials.set(saved.value.credentialRefs.proxyPassword, "proxy-secret");
+  const publicProfile = await service.profilePublic(saved.value.profile.profileId, table.entries()[0][1]);
+  assert.equal(publicProfile.proxyPasswordConfigured, true, "the projection reports a stored proxy password");
+  assert.ok(!JSON.stringify(publicProfile).includes("proxy-secret"), "the projection never returns the proxy password");
+
+  // Omitting the field keeps the stored proxy; an explicit null clears it.
+  const kept = await service.profileSave({ profileId: saved.value.profile.profileId, name: "proxied", host: "10.0.0.9", username: "root", authKind: "password" });
+  assert.deepEqual(kept.value.profile.proxy, { type: "socks5", host: "proxy.corp", port: 1080, username: "svc" });
+  const cleared = await service.profileSave({ profileId: saved.value.profile.profileId, name: "proxied", host: "10.0.0.9", username: "root", authKind: "password", proxy: null });
+  assert.equal(cleared.value.profile.proxy, null);
+}
+
 // ── profileSave: fresh save returns non-secret record + derived refs ──
 {
   const service = makeService();
@@ -60,7 +89,7 @@ function fakeTable(entries = []) {
   // The saved record itself must never carry secret material.
   assert.deepEqual(
     Object.keys(table.entries()[0][1]).sort(),
-    ["agentForward", "authKind", "createdAt", "credentialId", "defaultProjectPath", "execPolicy", "groupId", "host", "hostKeyMode", "loginCommand", "name", "port", "proxyJump", "updatedAt", "username"].sort(),
+    ["agentForward", "authKind", "createdAt", "credentialId", "defaultProjectPath", "execPolicy", "groupId", "host", "hostKeyMode", "loginCommand", "name", "port", "proxy", "proxyJump", "updatedAt", "username"].sort(),
     "stored record holds config only, no password/privateKey field"
   );
   const stem = profile.profileId.replaceAll("-", "").toUpperCase();
@@ -68,6 +97,7 @@ function fakeTable(entries = []) {
     password: `DSH_SSH_OPS_${stem}_PASSWORD`,
     privateKey: `DSH_SSH_OPS_${stem}_PRIVATE_KEY`,
     passphrase: `DSH_SSH_OPS_${stem}_PASSPHRASE`,
+    proxyPassword: `DSH_SSH_OPS_${stem}_PROXY_PASSWORD`,
     proxyJumpPasswords: [],
     proxyJumpPrivateKeys: [],
     proxyJumpPassphrases: []
@@ -166,7 +196,7 @@ function fakeTable(entries = []) {
   assert.equal(deleted.ok, true);
   assert.equal(deleted.value.deleted, true);
   assert.equal(table.size(), 0);
-  assert.equal(service.unsetCalls.length, 27, "three primary plus eight bounded password/key/passphrase jump refs are unset");
+  assert.equal(service.unsetCalls.length, 28, "three primary plus the proxy slot plus eight bounded password/key/passphrase jump refs are unset");
   assert.equal(service.store.size, 0);
   // Other profiles' refs are untouched by construction (names derive from id).
   assert.ok(service.unsetCalls.every((ref) => ref.includes(saved.value.profile.profileId.replaceAll("-", "").toUpperCase())));
