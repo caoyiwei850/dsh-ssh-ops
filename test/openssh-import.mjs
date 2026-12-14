@@ -136,3 +136,21 @@ test("OpenSSH import carries a recognised proxy and clears the unsupported flag"
   assert.equal(other.proxy, undefined);
   assert.deepEqual(other.issues, ["ProxyCommand"]);
 });
+
+test("the first ProxyJump or ProxyCommand wins, including none", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "dsh-openssh-order-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(join(home, ".ssh"));
+  const command = "ProxyCommand nc -X 5 -x 127.0.0.1:1080 %h %p";
+  await writeFile(join(home, ".ssh", "config"), [
+    "Host a", "ProxyJump gateway", command,
+    "Host b", command, "ProxyJump gateway",
+    "Host c", "ProxyJump none", command
+  ].join("\n"));
+  const [a, b, c] = await scanOpenSshConfig({ home });
+  assert.deepEqual(a.hops, ["gateway"]);
+  assert.equal(a.proxy, undefined);
+  assert.deepEqual(b.hops, []);
+  assert.equal(b.proxy.port, 1080);
+  assert.equal(c.proxy, undefined);
+});

@@ -521,18 +521,18 @@ test("destroying the socket wakes the handshake immediately instead of waiting f
   }
 });
 
-test("onSocket publishes the socket before the dial completes, so cancel can interrupt it", async () => {
-  // 192.0.2.0/24 is TEST-NET-1: the SYN is dropped, so this dial hangs until
-  // the deadline. If the socket were published only after `connect`, a cancel
-  // during this window would have nothing to destroy.
+test("onSocket publishes the socket before the dial completes, so cancel can interrupt it", async (t) => {
+  // Check synchronously, before yielding to the event loop. A remote TEST-NET
+  // address may be rejected immediately or intercepted by a local VPN.
+  const server = await listen(() => {});
+  t.after(() => server.close());
   let published = null;
   const started = Date.now();
   const attempt = connectThroughProxy(
-    { type: "socks5", host: "192.0.2.1", port: 1080 },
+    { type: "socks5", host: "127.0.0.1", port: server.port },
     { host: "10.0.0.5", port: 22 },
     { timeoutMs: 5000, onSocket: (socket) => { published = socket; } }
   );
-  await sleep(50);
   assert.ok(published !== null, "the socket must be published while the dial is still in flight");
   assert.equal(published.connecting, true, "the dial has not completed yet");
   published.destroy();
@@ -565,4 +565,35 @@ test("HTTP CONNECT refuses a target host that would inject headers", async () =>
   } finally {
     await server.close();
   }
+});
+
+test("switching proxies sends the new password only to the new HTTP endpoint", async (t) => {
+  const seen = [];
+  const endpoint = (name) => listen((socket) => socket.once("data", (data) => {
+    seen.push([name, data.toString().match(/Proxy-Authorization: Basic (\S+)/i)?.[1]]);
+    socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+  }));
+  const a = await endpoint("a"), b = await endpoint("b");
+  t.after(() => Promise.all([a.close(), b.close()]));
+  const service = makeService();
+  const profiles = new Map(), vault = new Map();
+  service.requireProfileTable = () => ({ get: (id) => profiles.get(id), put: (id, value) => profiles.set(id, value) });
+  service.ctx.credentials.resolve = async (key) => vault.get(key);
+  service.ctx.credentials.unset = async (key) => vault.delete(key);
+  const save = async (port, password, profileId) => {
+    const result = await service.profileSave({
+      profileId, name: "target", host: "target.example", username: "root", authKind: "password",
+      proxy: { type: "http", host: "127.0.0.1", port, username: "svc" }
+    });
+    assert.equal(result.ok, true);
+    vault.set(result.value.credentialRefs.proxyPassword, { value: password });
+    const id = result.value.profile.profileId;
+    return makeRecord(port, { ...profiles.get(id), profileId: id });
+  };
+  const old = await save(a.port, "old");
+  await service.connectClient(old, 0);
+  const current = await save(b.port, "new", old.profileId);
+  assert.equal((await service.connectClient(old, 0)).error.code, "route-changed");
+  await service.connectClient(current, 0);
+  assert.deepEqual(seen, [["a", Buffer.from("svc:old").toString("base64")], ["b", Buffer.from("svc:new").toString("base64")]]);
 });

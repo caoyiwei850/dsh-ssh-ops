@@ -247,8 +247,7 @@ export const profileConnectionStatusResultSchema = resultSchema(z.object({ profi
 // initiates; later hops travel inside that transport and ignore it.
 //
 // The password is deliberately absent: it lives in the host credential store
-// under the per-profile ref DSH_SSH_OPS_<STEM>_PROXY_PASSWORD, so neither the
-// saved record, the backup payload nor any tool result can carry it.
+// under a per-profile, per-revision ref. Only encrypted archives carry it.
 export const proxyConfigSchema = z.object({
   type: z.enum(["socks5", "http"]),
   host: z.string().min(1).max(255),

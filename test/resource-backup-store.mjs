@@ -69,7 +69,7 @@ test("encrypted backup restores groups, credentials and jump references without 
   assert.equal((await dest.ctx.credentials.resolve(credentialRef(`${stem}_PASSPHRASE`))).value, "key-passphrase");
   assert.equal((await dest.ctx.credentials.resolve(credentialRef(`${stem}_JUMP_1_PASSWORD`))).value, "legacy-hop-password");
   assert.deepEqual(app[1].proxy, { type: "socks5", host: "proxy.corp", port: 1080, username: "svc" }, "proxy config survives a backup round trip");
-  assert.equal((await dest.ctx.credentials.resolve(credentialRef(`${stem}_PROXY_PASSWORD`))).value, "proxy-password", "proxy password survives a backup round trip");
+  assert.equal((await dest.ctx.credentials.resolve(credentialRef(`${stem}_${app[1].proxyRevision.replaceAll("-", "").toUpperCase()}_PROXY_PASSWORD`))).value, "proxy-password", "proxy password survives a backup round trip");
   assert.equal((await dest.ctx.credentials.resolve(credentialRef(refName(jump[1].credentialId, "SHARED_")))).value, "secret-shared");
 });
 
@@ -169,4 +169,24 @@ test("a different proxy makes a resource distinct when skipping duplicates", asy
   });
   assert.equal(preview.ok, true);
   assert.equal(preview.value.duplicates.includes("App"), false, "a different proxy must not count as the same resource");
+});
+
+test("passwordless proxies require v2, direct archives stay v1", async () => {
+  const s = await source();
+  const pass = "long secure passphrase";
+  s.secrets.clear();
+  const payload = await collectResourceBackup(s);
+  assert.equal(payload.version, 2);
+  const archive = JSON.parse(await encryptResourceBackup(payload, pass));
+  assert.equal(archive.version, 2);
+  await assert.rejects(decryptResourceBackup(JSON.stringify({ ...archive, version: 1 }), pass), /damaged/);
+  const dest = service();
+  await restoreResourceBackup(dest, await decryptResourceBackup(JSON.stringify(archive), pass));
+  assert.ok(dest.profiles.entries().some(([, p]) => p.proxy?.host === "proxy.corp"));
+  s.profiles.get(second).proxy = null;
+  const direct = await collectResourceBackup(s);
+  assert.equal(direct.version, 1);
+  const legacy = await encryptResourceBackup(direct, pass);
+  assert.equal(JSON.parse(legacy).version, 1);
+  await restoreResourceBackup(service(), await decryptResourceBackup(legacy, pass));
 });

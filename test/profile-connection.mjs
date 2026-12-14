@@ -57,3 +57,17 @@ console.log("profile connection reuse: proxy is part of the saved route");
   assert.equal(findReusableProfileConnection([viaA], "profile-a", { reuseExisting: true, target: { ...healthy, proxy: sameHost } }), viaA, "DNS host comparison ignores case");
   assert.equal(findReusableProfileConnection([viaA], "profile-a", { reuseExisting: true, target: { ...healthy, proxy: otherUser } }), null, "the proxy username stays case-sensitive");
 }
+
+{
+  const hop = { host: "jump", port: 22, username: "ops", profileId: "j" };
+  const via = { ...healthy, proxyJump: [hop] };
+  const target = { ...healthy, proxyJump: [{ profileId: "j" }] };
+  const reuse = (saved) => findReusableProfileConnection([via], healthy.profileId, {
+    reuseExisting: true, target, lookup: () => saved
+  });
+  assert.equal(reuse(hop), via);
+  assert.equal(reuse({ ...hop, host: "other" }), null);
+  assert.equal(reuse(undefined), null);
+  target.proxyJump = [];
+  assert.equal(reuse(hop), null);
+}

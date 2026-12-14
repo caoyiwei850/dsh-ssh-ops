@@ -236,3 +236,35 @@ function fakeTable(entries = []) {
 }
 
 console.log("credentials: save→refs→resolve→unset chain: all cases passed");
+
+{
+  const service = makeService();
+  const table = fakeTable();
+  service.requireProfileTable = () => table;
+  const base = { name: "route", host: "target", username: "ops", authKind: "password" };
+  const save = (host) => service.profileSave({ ...base, proxy: { type: "http", host, port: 3128, username: "ops" } });
+  const a = (await save("a")).value;
+  const profileId = base.profileId = a.profile.profileId;
+  const old = { ...table.get(profileId), profileId, proxyPassword: "cached" };
+  const vault = service.ctx.credentials;
+  const resolve = vault.resolve;
+  vault.resolve = async () => { throw new Error("vault unavailable"); };
+  assert.equal((await service.connectClient(old, 0)).error.code, "proxy-auth");
+  let release;
+  vault.resolve = () => new Promise((done) => { release = done; });
+  const pending = service.connectClient(old, 0);
+  const b = (await save("b")).value;
+  await vault.set(b.credentialRefs.proxyPassword, "new");
+  release({ value: "old" });
+  assert.equal((await pending).error.code, "route-changed");
+  vault.resolve = resolve;
+  assert.equal((await service.connectClient(old, 0)).error.code, "route-changed");
+  const again = (await save("a")).value;
+  assert.notEqual(again.credentialRefs.proxyPassword, a.credentialRefs.proxyPassword);
+  assert.equal((await service.connectClient(old, 0)).error.code, "route-changed");
+  const [left, right] = await Promise.all([save("left"), save("right")]);
+  await vault.set(right.value.credentialRefs.proxyPassword, "right");
+  await vault.set(left.value.credentialRefs.proxyPassword, "left");
+  const active = (await save(table.get(profileId).proxy.host)).value;
+  assert.equal((await resolve(active.credentialRefs.proxyPassword)).value, active.profile.proxy.host);
+}

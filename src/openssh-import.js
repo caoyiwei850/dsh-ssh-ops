@@ -280,6 +280,10 @@ export async function scanOpenSshConfig({ home = homedir(), username = userInfo(
       } else if (key === "host") {
         active = matches(name);
       } else if (active && values.length && !settings.has(key)) {
+        // OpenSSH takes the first of these mutually exclusive options,
+        // including an explicit "none" or an inherited Host * setting.
+        if ((key === "proxyjump" && settings.has("proxycommand")) ||
+            (key === "proxycommand" && settings.has("proxyjump"))) continue;
         // ProxyCommand is a whole command line, not a single value: joining the
         // tokens is what the proxy parser needs. Every other option is
         // single-valued (OpenSSH: first obtained value wins).

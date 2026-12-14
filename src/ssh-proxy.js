@@ -201,8 +201,8 @@ async function socks5Handshake(socket, reader, proxy, password, target, endpoint
   const wantsAuth = typeof proxy.username === "string" && proxy.username !== "";
   socket.write(Buffer.from(wantsAuth ? [0x05, 0x02, 0x00, 0x02] : [0x05, 0x01, 0x00]));
   const [version, method] = await reader.take(2);
-  if (version !== 0x05) throw new ProxyError("proxy-refused", "proxy did not answer with SOCKS5)", endpoint);
-  if (method === 0x02) {
+  if (version !== 0x05) throw new ProxyError("proxy-refused", "proxy did not answer with SOCKS5", endpoint);
+  if (method === 0x02 && wantsAuth) {
     const user = Buffer.from(proxy.username ?? "", "utf8");
     const secret = Buffer.from(password ?? "", "utf8");
     if (user.length > 255 || secret.length > 255) throw new ProxyError("proxy-auth", "proxy username or password is too long", endpoint);

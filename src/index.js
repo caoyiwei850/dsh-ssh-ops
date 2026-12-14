@@ -7,7 +7,7 @@
 import { createTerminalOutput, streamChunks, STREAM_CHUNK_BYTES } from "./terminal-output.js";
 import { extractCliPrompt, promptReturned, cliPageRequested, stripCliOutput, sanitizeCliCommand } from "./network-cli.js";
 import { createHash, randomUUID } from "node:crypto";
-import { findReusableProfileConnection, sameProxy } from "./profile-connection.js";
+import { findReusableProfileConnection, matchesRoute, profileProxyPasswordRef, sameProxy } from "./profile-connection.js";
 import { resolveProfileRef, noConnectionGuidance, AUTO_CONNECT_DISABLED_MESSAGE } from "./agent-connect.js";
 import net from "node:net";
 import ssh2 from "ssh2";
@@ -201,6 +201,7 @@ const profileRecordSchema = z.object({
   // Optional outbound proxy for the first TCP dial (absent/null = direct).
   // Optional so records saved before this feature load without a migration.
   proxy: proxyConfigSchema.nullable().optional(),
+  proxyRevision: z.string().uuid().optional(),
   // Optional shared credential and jump chain.  Both are optional so the
   // domain can read every pre-0.3.3 resource without migration.
   credentialId: z.string().uuid().nullable().optional(),
@@ -380,12 +381,6 @@ function profileCredentialRefs(profileId) {
     privateKey: `DSH_SSH_OPS_${stem}_PRIVATE_KEY`,
     passphrase: `DSH_SSH_OPS_${stem}_PASSPHRASE`
   };
-}
-
-/** Per-resource proxy password slot (absent for resources without a proxy). */
-function profileProxyPasswordRef(profileId) {
-  const stem = profileId.replaceAll("-", "").toUpperCase();
-  return `DSH_SSH_OPS_${stem}_PROXY_PASSWORD`;
 }
 
 function sharedCredentialRefs(credentialId) {
@@ -854,8 +849,8 @@ export default class SshOpsService extends TypertRemoteService {
       // `target` carries the saved route (proxy included): without it a live
       // transport built through the old proxy would still look reusable.
       const target = this.requireProfileTable().get(record.profileId);
-      const reusable = selected === undefined ? null
-        : findReusableProfileConnection([selected], record.profileId, { reuseExisting: true, target });
+      const reusable = selected === undefined || !target ? null
+        : findReusableProfileConnection([selected], record.profileId, { reuseExisting: true, lookup: (id) => this.requireProfileTable().get(id), target });
       if (reusable === null) {
         throw new RemoteWorkspacePathError(
           `this workspace is bound to ${record.remotePath} on another server; omit connection_id or pass a live connection to its saved SSH resource`,
@@ -916,7 +911,7 @@ export default class SshOpsService extends TypertRemoteService {
   async requireRemoteWorkspaceConnection(record) {
     const previousActiveConnectionId = this.activeConnectionId;
     const savedProfile = this.requireProfileTable().get(record.profileId);
-    const reusable = findReusableProfileConnection([...this.connections.values()], record.profileId, { reuseExisting: true, target: savedProfile });
+    const reusable = findReusableProfileConnection([...this.connections.values()], record.profileId, { reuseExisting: true, lookup: (id) => this.requireProfileTable().get(id), target: savedProfile });
     if (reusable !== null) {
       return this.revealRemoteWorkspaceConnection(reusable, { reused: true, previousActiveConnectionId });
     }
@@ -1274,7 +1269,8 @@ export default class SshOpsService extends TypertRemoteService {
       // password is resolved from the credential store below and never leaves
       // the host half.
       proxy: request.proxy ?? null,
-      proxyPassword: undefined,
+      proxyRevision: request.proxyRevision,
+      jumpOverride: request.jumpOverride,
       /** Socket dialed by the outbound proxy while its handshake is running. */
       pendingSocket: undefined,
       sessions: new Set(),
@@ -1443,22 +1439,37 @@ export default class SshOpsService extends TypertRemoteService {
       // Outbound proxy first: it wraps the FIRST TCP dial — the first jump host
       // when a chain is configured, otherwise the target itself. Later hops
       // travel inside that transport, exactly like OpenSSH's ProxyCommand.
-      if (record.proxy) {
-        // Resolve the proxy password per attempt so a rotated or cleared secret
-        // applies on the next reconnect, not just on the next fresh connect.
-        if (record.profileId !== undefined) {
+      let password;
+      if (record.profileId !== undefined) {
+        const lookup = (id) => this.requireProfileTable().get(id);
+        const current = () => {
+          const saved = lookup(record.profileId);
+          return saved && matchesRoute(record, record.jumpOverride ? { ...saved, proxyJump: record.jumpOverride } : saved, lookup);
+        };
+        const stale = () => ({ ok: false, error: fail("route-changed", "Saved SSH route changed. Open a new connection.") });
+        if (!current()) return stale();
+        if (record.proxy) {
+          if (diagnostic) diagnostic.stage = "proxy";
           try {
-            const secret = await this.ctx.credentials.resolve(credentialRef(profileProxyPasswordRef(record.profileId)));
-            record.proxyPassword = secret === undefined ? undefined : secret.value;
-          } catch {}
+            const ref = credentialRef(profileProxyPasswordRef(record.profileId, record.proxyRevision));
+            const secret = await this.ctx.credentials.resolve(ref);
+            if (secret !== undefined && typeof secret?.value !== "string") throw new Error();
+            password = secret?.value;
+          } catch {
+            return { ok: false, error: fail("proxy-auth", "Cannot read the proxy credential") };
+          }
+          if (!current()) return stale();
+          if (record.closing) return { ok: false, error: fail("connect-cancelled", "Connection closed") };
         }
+      }
+      if (record.proxy) {
         // The proxy is its own diagnostic stage: "the proxy refused us" and
         // "the server is unreachable" are different problems with different
         // owners, and the report is what the operator acts on.
         if (diagnostic) diagnostic.stage = "proxy";
         try {
           sock = await connectThroughProxy(record.proxy, proxyDialTarget(record), {
-            password: record.proxyPassword,
+            password,
             timeoutMs: Math.min(record.connectConfig.readyTimeout ?? 20000, 15000),
             // Cancellation has to reach the socket while the handshake is still
             // running: publish it on the record so cancelProfileConnect can
@@ -1942,7 +1953,7 @@ export default class SshOpsService extends TypertRemoteService {
           // credential or a policy refusal will be rejected again — retrying it
           // every 30s is exactly the lockout risk the design warns about.
           if (code === "host-key-mismatch" || code === "host-key-unseen" || code === "host-key-error"
-            || code === "proxy-auth" || code === "proxy-refused" || code === "connect-cancelled") {
+            || code === "route-changed" || code === "proxy-auth" || code === "proxy-refused" || code === "connect-cancelled") {
             for (const waiter of record.reconnectWaiters.splice(0)) waiter(false);
             return;
           }
@@ -2073,9 +2084,9 @@ export default class SshOpsService extends TypertRemoteService {
       this.ctx.credentials.describe(credentialRef(primaryRef)),
       this.ctx.credentials.describe(credentialRef(refs.passphrase)),
       this.ctx.credentials.describe(credentialRef(secondaryRef)),
-      this.ctx.credentials.describe(credentialRef(profileProxyPasswordRef(profileId)))
+      this.ctx.credentials.describe(credentialRef(profileProxyPasswordRef(profileId, record.proxyRevision)))
     ]);
-    const connected = [...this.connections.values()].some((connection) => connection.profileId === profileId);
+    const connected = [...this.connections.values()].some((connection) => connection.profileId === profileId && matchesRoute(connection, record, (id) => this.requireProfileTable().get(id)));
     const group = record.groupId === null ? undefined : this.requireGroupTable().get(record.groupId);
     return {
       profileId,
@@ -2114,7 +2125,7 @@ export default class SshOpsService extends TypertRemoteService {
         live.set(connection.profileId, group);
       }
       const profiles = [...this.requireProfileTable().entries()].map(([profileId, record]) => {
-        const connection = findReusableProfileConnection(live.get(profileId) ?? [], profileId, { reuseExisting: true, target: record });
+        const connection = findReusableProfileConnection(live.get(profileId) ?? [], profileId, { reuseExisting: true, lookup: (id) => this.requireProfileTable().get(id), target: record });
         const { name, host, port, username } = record;
         return { profileId, name, host, port, username, connectionId: connection?.id ?? null };
       });
@@ -2323,6 +2334,7 @@ export default class SshOpsService extends TypertRemoteService {
         loginCommand,
         execPolicy: ["standard", "custom", "allowAll"].includes(execPolicy) ? execPolicy : null,
         proxy,
+        ...(proxy ? { proxyRevision: proxyChanged ? randomUUID() : previous?.proxyRevision } : {}),
         proxyJump,
         groupId,
         createdAt: previous?.createdAt ?? now,
@@ -2346,13 +2358,13 @@ export default class SshOpsService extends TypertRemoteService {
       // can have a stale password, and an unchanged proxy keeps it: profileSave
       // never carries the secret itself (the client writes it separately).
       if ((previous?.proxy ?? null) !== null && (proxy === null || proxyChanged)) {
-        try { await this.ctx.credentials.unset(credentialRef(profileProxyPasswordRef(profileId))); } catch {}
+        try { await this.ctx.credentials.unset(credentialRef(profileProxyPasswordRef(profileId, previous.proxyRevision))); } catch {}
       }
       return {
         ok: true,
         value: {
           profile: await this.profilePublic(profileId, record),
-          credentialRefs: { ...(record.credentialId ? sharedCredentialRefs(record.credentialId) : profileCredentialRefs(profileId)), proxyPassword: profileProxyPasswordRef(profileId), proxyJumpPasswords: (record.proxyJump ?? []).map((_, index) => profileJumpPasswordRef(profileId, index)), proxyJumpPrivateKeys: (record.proxyJump ?? []).map((_, index) => profileJumpPrivateKeyRef(profileId, index)), proxyJumpPassphrases: (record.proxyJump ?? []).map((_, index) => profileJumpPassphraseRef(profileId, index)) }
+          credentialRefs: { ...(record.credentialId ? sharedCredentialRefs(record.credentialId) : profileCredentialRefs(profileId)), proxyPassword: profileProxyPasswordRef(profileId, record.proxyRevision), proxyJumpPasswords: (record.proxyJump ?? []).map((_, index) => profileJumpPasswordRef(profileId, index)), proxyJumpPrivateKeys: (record.proxyJump ?? []).map((_, index) => profileJumpPrivateKeyRef(profileId, index)), proxyJumpPassphrases: (record.proxyJump ?? []).map((_, index) => profileJumpPassphraseRef(profileId, index)) }
         }
       };
     } catch (error) {
@@ -2368,7 +2380,7 @@ export default class SshOpsService extends TypertRemoteService {
       const refs = profileCredentialRefs(request.profileId);
       // Only names derived from this resource id are ever removed. A live SSH
       // transport keeps running; deletion only forgets future quick-connect.
-      await Promise.all([...Object.values(refs), profileProxyPasswordRef(request.profileId), ...Array.from({ length: 8 }, (_, index) => [profileJumpPasswordRef(request.profileId, index), profileJumpPrivateKeyRef(request.profileId, index), profileJumpPassphraseRef(request.profileId, index)]).flat()].map(async (ref) => await this.ctx.credentials.unset(credentialRef(ref))));
+      await Promise.all([...Object.values(refs), profileProxyPasswordRef(request.profileId, record.proxyRevision), ...Array.from({ length: 8 }, (_, index) => [profileJumpPasswordRef(request.profileId, index), profileJumpPrivateKeyRef(request.profileId, index), profileJumpPassphraseRef(request.profileId, index)]).flat()].map(async (ref) => await this.ctx.credentials.unset(credentialRef(ref))));
       await table.delete(request.profileId);
       // A remote-workspace binding without its resource is unmanageable: the
       // editor only lists bindings of an existing resource, so an orphan row
@@ -2408,7 +2420,8 @@ export default class SshOpsService extends TypertRemoteService {
       const reusable = findReusableProfileConnection([...this.connections.values()], request.profileId, {
         reuseExisting: request.reuseExisting,
         target: record,
-        hasProxyJumpOverride: request.proxyJumpProfileIds?.length > 0
+        lookup: (id) => this.requireProfileTable().get(id),
+        hasProxyJumpOverride: request.proxyJumpProfileIds !== undefined
       });
       if (reusable) {
         const value = { connectionId: reusable.id, host: reusable.host, port: reusable.port, username: reusable.username };
@@ -2432,7 +2445,7 @@ export default class SshOpsService extends TypertRemoteService {
           const jumpRefs = jump.credentialId ? sharedCredentialRefs(jump.credentialId) : profileCredentialRefs(hop.profileId);
           const auth = await this.resolveCredentialAuth(jumpRefs, jump.authKind);
           if (auth === undefined) return { ok: false, error: fail("credential-missing", `jump host "${jump.name}" has no saved credential`) };
-          proxyJump.push({ host: jump.host, port: jump.port, username: jump.username, hostKeyMode: jump.hostKeyMode, auth });
+          proxyJump.push({ profileId: hop.profileId, host: jump.host, port: jump.port, username: jump.username, hostKeyMode: jump.hostKeyMode, auth });
           continue;
         }
         if ((hop.authKind ?? "credential") === "password") {
@@ -2465,7 +2478,8 @@ export default class SshOpsService extends TypertRemoteService {
         readyTimeout: request.readyTimeout,
         retries: request.retries,
         auth: targetAuth,
-        ...(record.proxy ? { proxy: record.proxy } : {}),
+        ...(record.proxy ? { proxy: record.proxy, proxyRevision: record.proxyRevision } : {}),
+        ...(request.proxyJumpProfileIds ? { jumpOverride: configuredHops } : {}),
         ...(proxyJump.length > 0 ? { proxyJump } : {})
       }, request.profileId, diagnostic);
     } catch (error) {
@@ -4584,7 +4598,7 @@ export default class SshOpsService extends TypertRemoteService {
         const { connection, sftp } = prepared;
         const profile = connection?.profileId && this.profileTable?.get(connection.profileId);
         if (profile?.downloadRemoteHash && (attrs.mode & 0o170000) === 0o100000
-          && findReusableProfileConnection([connection], connection.profileId, { reuseExisting: true, target: profile })) {
+          && findReusableProfileConnection([connection], connection.profileId, { reuseExisting: true, lookup: (id) => this.requireProfileTable().get(id), target: profile })) {
           digest = await readRemoteDigest(connection.client, sftp, remotePath, {
             signal: controller.signal, timeoutMs: DOWNLOAD_REMOTE_HASH_TIMEOUT_MS, canonicalize: true
           });

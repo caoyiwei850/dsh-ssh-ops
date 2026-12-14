@@ -70,7 +70,7 @@ proxy: {
 } | null
 ```
 
-- 密码不落在这里。凭据引用名：`DSH_SSH_OPS_{PROFILE_STEM}_PROXY_PASSWORD`（与现有 `profileCredentialRefs` 同构，见 `src/index.js:351`）。
+- 代理密码引用为 `DSH_SSH_OPS_{PROFILE_STEM}_{REVISION}_PROXY_PASSWORD`。首次配置、更换代理或恢复备份时生成新的随机版本号。重连前后核对路径，凭据读取失败时终止连接。含代理的备份使用 v2，直连备份保留 v1。
 - 存储记录 schema（`src/index.js:168` `profileRecordSchema`）加 `proxy: z.object({...}).nullable().optional()`。**必须 optional**：DSH 重开 domain 时会用记录 schema 重新校验全部旧记录，字段非可选会让整个 domain 启动失败（项目历史上 #20 就是这么炸的）。
 - 请求 schema（`src/schemas.js:290` `profileSaveRequestSchema` 继承的 `profileMetadataSchema`）同步加字段；返回体（`src/schemas.js:312` `profileInfoSchema`）加 `proxy` 与 `proxyPasswordConfigured`，**不含密码**。
 
