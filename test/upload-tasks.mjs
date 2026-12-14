@@ -389,3 +389,14 @@ test("persisting unrelated work does not overwrite a task resumed by another run
     assert.ok(records.some((entry) => entry.id === next.id));
   } finally { first.close(); second.close(); await rm(dir, { recursive: true, force: true }); }
 });
+
+test("resume identity includes the proxy endpoint but never the password", () => {
+  const direct = { host: "target", username: "ops" };
+  const proxy = { type: "http", host: "proxy", port: 8080, username: "svc" };
+  const via = transferConnectionIdentity({ ...direct, proxy, proxyPassword: "secret" });
+  assert.ok(!via.includes("secret"));
+  assert.notEqual(via, transferConnectionIdentity(direct));
+  for (const change of [{ type: "socks5" }, { host: "other" }, { port: 443 }, { username: "other" }]) {
+    assert.notEqual(via, transferConnectionIdentity({ ...direct, proxy: { ...proxy, ...change } }));
+  }
+});

@@ -15,6 +15,7 @@ import SshOpsService, {
   dbProfileDomainSpec,
   knownHostDomainSpec,
   loadSettingsRecord,
+  profileDomainSpec,
   settingsDomainSpec,
 } from "../src/index.js";
 import { KnownHosts } from "../src/hostkey.js";
@@ -268,3 +269,18 @@ function makeService({ credentials, dbProfiles }) {
 }
 
 console.log("domain records: credential, DB-profile, known-host and operator settings round-trip; feature settings control startup registrations");
+
+// ── profile records: the outbound-proxy field must stay optional ─────────────
+// DSH re-validates every stored record when it reopens the domain at boot, so a
+// required field here would abort the whole domain for existing users (the
+// regression class of #20).
+{
+  const schema = profileDomainSpec.tables.profiles.valueSchema;
+  const base = { name: "n", host: "h", port: 22, username: "u", authKind: "password", groupId: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+  assert.equal(schema.safeParse(base).success, true, "records saved before the proxy field still load");
+  assert.equal(schema.safeParse({ ...base, proxy: null }).success, true, "null clears the proxy");
+  assert.equal(schema.safeParse({ ...base, proxy: { type: "socks5", host: "proxy.corp", port: 1080 } }).success, true);
+  assert.equal(schema.safeParse({ ...base, proxy: { type: "http", host: "proxy.corp", port: 3128, username: "svc" } }).success, true);
+  assert.equal(schema.safeParse({ ...base, proxy: { type: "socks5", host: "p" } }).success, false, "a proxy needs a port");
+  assert.equal(schema.safeParse({ ...base, proxy: { type: "socks4", host: "p", port: 1080 } }).success, false, "only socks5 and http are supported");
+}

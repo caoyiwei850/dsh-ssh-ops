@@ -3,26 +3,29 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { credentialRef } from "@deepseek-ai/dsh-credentials";
 import { profileSaveRequestSchema } from "./schemas.js";
+import { profileProxyPasswordRef, proxyIdentity } from "./profile-connection.js";
 import { knownHostKey } from "./hostkey.js";
 
 const uuid = z.string().uuid();
 const secretsSchema = z.object({
   password: z.string().max(1024 * 1024).optional(),
   privateKey: z.string().max(1024 * 1024).optional(),
-  passphrase: z.string().max(1024 * 1024).optional()
+  passphrase: z.string().max(1024 * 1024).optional(),
+  // Outbound proxy password (per profile). Old archives simply lack the key.
+  proxyPassword: z.string().max(1024 * 1024).optional()
 }).strict();
 const savedSchema = z.object({
-  version: z.literal(1),
+  version: z.union([z.literal(1), z.literal(2)]),
   knownHosts: z.array(z.object({ host: z.string().min(1).max(255), port: z.number().int().min(1).max(65535), algorithm: z.string().min(1).max(200), fingerprint: z.string().min(1).max(200), firstSeenAt: z.string().max(80), lastSeenAt: z.string().max(80) }).strict()).max(10000),
   groups: z.array(z.object({ id: uuid, name: z.string().min(1).max(80) }).strict()).max(5000),
   credentials: z.array(z.object({ id: uuid, name: z.string().min(1).max(120), authKind: z.enum(["key", "password"]), secrets: secretsSchema }).strict()).max(5000),
   profiles: z.array(z.object({ id: uuid, record: profileSaveRequestSchema, secrets: secretsSchema, jumps: z.array(secretsSchema).max(8) }).strict()).max(5000)
 }).strict();
 
-function refs(id, shared = false, jump) {
+function refs(id, shared = false, jump, profile) {
   const stem = id.replaceAll("-", "").toUpperCase();
   const prefix = `DSH_SSH_OPS_${shared ? "SHARED_" : ""}${stem}${jump === undefined ? "" : `_JUMP_${jump}`}`;
-  return { password: `${prefix}_PASSWORD`, privateKey: `${prefix}_PRIVATE_KEY`, passphrase: `${prefix}_PASSPHRASE` };
+  return { password: `${prefix}_PASSWORD`, privateKey: `${prefix}_PRIVATE_KEY`, passphrase: `${prefix}_PASSPHRASE`, ...(profile?.proxy ? { proxyPassword: profileProxyPasswordRef(id, profile.proxyRevision) } : {}) };
 }
 
 async function readSecrets(credentials, names) {
@@ -50,9 +53,9 @@ export async function collectResourceBackup(service) {
   for (const [id, record] of service.requireProfileTable().entries()) {
     const jumps = [];
     for (let index = 0; index < (record.proxyJump?.length ?? 0); index++) jumps.push(await readSecrets(service.ctx.credentials, refs(id, false, index)));
-    profiles.push({ id, record: profileSaveRequestSchema.parse(record), secrets: await readSecrets(service.ctx.credentials, refs(id)), jumps });
+    profiles.push({ id, record: profileSaveRequestSchema.parse(record), secrets: await readSecrets(service.ctx.credentials, refs(id, false, undefined, record)), jumps });
   }
-  return validateBackup(savedSchema.parse({ version: 1, knownHosts, groups, credentials, profiles }));
+  return validateBackup(savedSchema.parse({ version: profiles.some(({ record }) => record.proxy) ? 2 : 1, knownHosts, groups, credentials, profiles }));
 }
 
 function unique(items) { return new Set(items.map((item) => item.id)).size === items.length; }
@@ -96,7 +99,12 @@ function assertCompatibleFingerprints(data, knownHosts) {
   }
 }
 
-const identity = (profile) => JSON.stringify([profile.name.trim().toLowerCase(), profile.host.trim().toLowerCase(), profile.port ?? 22, profile.username]);
+// The outbound proxy is part of a resource's identity: two resources that
+// differ only in how they reach the host are different resources, and an
+// import that skipped one would leave the archive's route unapplied. The
+// comparison itself lives in profile-connection.js so it cannot drift from the
+// reuse check.
+const identity = (profile) => JSON.stringify([profile.name.trim().toLowerCase(), profile.host.trim().toLowerCase(), profile.port ?? 22, profile.username, proxyIdentity(profile.proxy)]);
 
 export function previewResourceBackup(service, input) {
   const data = validateBackup(savedSchema.parse(input));
@@ -118,7 +126,7 @@ async function equivalentJump(service, credentials, archivedCredentials, match, 
   if (Boolean(current.credentialId) !== Boolean(incoming.credentialId)) return false;
   const archived = incoming.credentialId ? archivedCredentials.find(({ id }) => id === incoming.credentialId) : null;
   if (current.credentialId && (!archived || credentials.get(current.credentialId)?.authKind !== archived.authKind)) return false;
-  const currentRefs = current.credentialId ? refs(current.credentialId, true) : refs(match.id);
+  const currentRefs = current.credentialId ? refs(current.credentialId, true) : refs(match.id, false, undefined, current);
   const saved = await readSecrets(service.ctx.credentials, currentRefs);
   return isDeepStrictEqual(saved, archived?.secrets ?? item.secrets);
 }
@@ -172,6 +180,7 @@ export async function restoreResourceBackup(service, input, { skipDuplicates = f
   const now = new Date().toISOString();
   const saveSecrets = async (names, values) => {
     for (const [key, value] of Object.entries(values)) {
+      if (!names[key]) throw new Error("Unexpected credential in backup");
       const ref = credentialRef(names[key]);
       writtenRefs.push(ref);
       const result = await service.ctx.credentials.set(ref, value);
@@ -199,9 +208,9 @@ export async function restoreResourceBackup(service, input, { skipDuplicates = f
       const proxyJump = (record.proxyJump ?? []).map((hop) => hop.profileId
         ? { profileId: maps.profiles.get(hop.profileId) }
         : { ...hop, ...(hop.credentialId ? { credentialId: maps.credentials.get(hop.credentialId) } : {}) });
-      const restored = { ...record, groupId: record.groupId ? maps.groups.get(record.groupId) : null, credentialId: record.credentialId ? maps.credentials.get(record.credentialId) : null, proxyJump, createdAt: now, updatedAt: now };
+      const restored = { ...record, ...(record.proxy ? { proxyRevision: randomUUID() } : {}), groupId: record.groupId ? maps.groups.get(record.groupId) : null, credentialId: record.credentialId ? maps.credentials.get(record.credentialId) : null, proxyJump, createdAt: now, updatedAt: now };
       created.push([profiles, id]); await profiles.put(id, restored);
-      await saveSecrets(refs(id), item.secrets);
+      await saveSecrets(refs(id, false, undefined, restored), item.secrets);
       for (let index = 0; index < item.jumps.length; index++) await saveSecrets(refs(id, false, index), item.jumps[index]);
     }
     return { profiles: imported.length, groups: data.groups.length, credentials: importedCredentials.length, ...(skipDuplicates ? { skipped: skipped.size, retained } : {}) };
