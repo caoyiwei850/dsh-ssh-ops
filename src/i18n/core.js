@@ -78,6 +78,32 @@ function escapeRegExp(text) {
 }
 
 /**
+ * Resolve the escape sequences of a template literal's raw source into the
+ * string the running code actually sees. Dictionary keys keep the template
+ * source (``\n``, ``\`` ``, ``\x1b``, ...), while `t()` receives the cooked
+ * runtime text; compiling the catalog must bridge the two forms so literal
+ * newlines, backticks and control characters match at runtime.
+ */
+function cookTemplateLiteral(text) {
+  return text.replace(/\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|\r\n|[\s\S])/g, (_, sequence) => {
+    if (sequence === "\r\n" || sequence === "\n" || sequence === "\r") return "";
+    if (sequence.startsWith("u{")) return String.fromCodePoint(parseInt(sequence.slice(2, -1), 16));
+    if (sequence.startsWith("u")) return String.fromCharCode(parseInt(sequence.slice(1), 16));
+    if (sequence.startsWith("x")) return String.fromCharCode(parseInt(sequence.slice(1), 16));
+    switch (sequence) {
+      case "n": return "\n";
+      case "r": return "\r";
+      case "t": return "\t";
+      case "b": return "\b";
+      case "f": return "\f";
+      case "v": return "\v";
+      case "0": return "\0";
+      default: return sequence;
+    }
+  });
+}
+
+/**
  * Split a message template into its literal parts. `${...}` groups are matched
  * with brace counting so an interpolation that itself contains an object
  * literal or a nested call still ends at the right brace.
@@ -125,14 +151,30 @@ function bucketKey(pattern) {
 }
 
 let compiled = null;
+let exact = null;
+
+/**
+ * Exact (non-template) entries are compiled once too: their keys and values
+ * may contain raw template escapes such as `\n` or `\x1b`.
+ */
+function compileExactCatalog() {
+  if (exact !== null) return exact;
+  const map = new Map();
+  for (const [key, value] of Object.entries(en)) {
+    if (key.includes("${")) continue;
+    map.set(cookTemplateLiteral(key), cookTemplateLiteral(value));
+  }
+  exact = map;
+  return exact;
+}
 
 function compileCatalog() {
   if (compiled !== null) return compiled;
   const byBucket = new Map();
   for (const [key, value] of Object.entries(en)) {
     if (!key.includes("${")) continue;
-    const zhParts = splitTemplate(key);
-    const enParts = splitTemplate(value);
+    const zhParts = splitTemplate(key).map(cookTemplateLiteral);
+    const enParts = splitTemplate(value).map(cookTemplateLiteral);
     // The dictionaries are generated in pairs, so the placeholder counts match;
     // a mismatch would mean a hand-edited entry, and that entry is skipped
     // rather than producing a mangled message.
@@ -146,7 +188,7 @@ function compileCatalog() {
       literalSegments: zhParts.length,
       literalLength: zhParts.join("").length
     };
-    const key12 = bucketKey(key);
+    const key12 = bucketKey(zhParts[0]);
     const bucket = byBucket.get(key12);
     if (bucket === undefined) byBucket.set(key12, [entry]);
     else bucket.push(entry);
@@ -167,8 +209,8 @@ function clearMemo() {
 }
 
 function translate(text) {
-  const exact = en[text];
-  if (exact !== undefined) return exact;
+  const exactEntry = compileExactCatalog().get(text);
+  if (exactEntry !== undefined) return exactEntry;
 
   const cached = memo.get(text);
   if (cached !== undefined) return cached;
@@ -207,7 +249,7 @@ export function t(text) {
 /** Whether `text` has an English wording (used by the catalog coverage test). */
 export function hasTranslation(text) {
   if (typeof text !== "string") return false;
-  return en[text] !== undefined || (compileCatalog().size > 0 && translate(text) !== text);
+  return compileExactCatalog().has(text) || (compileCatalog().size > 0 && translate(text) !== text);
 }
 
 /** The raw dictionary, for tests and tooling. */
