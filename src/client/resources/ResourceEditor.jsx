@@ -1,4 +1,5 @@
 /** Modal editor for creating/editing a saved SSH server resource. */
+import { sameProxy } from "../../profile-connection.js";
 import * as React from "react";
 import { t } from "../../i18n/core.js";
 import { privateKeyProblem } from "../pemkey.js";
@@ -45,6 +46,11 @@ export function ResourceEditor({ initial, groups, profiles, sharedCredentials = 
     }
   };
 
+  const proxy = form.proxyType ? {
+    type: form.proxyType, host: form.proxyHost.trim(), port: Number(form.proxyPort),
+    ...(form.proxyUsername.trim() ? { username: form.proxyUsername.trim() } : {})
+  } : null;
+  const hasSavedProxyPassword = initial?.proxyPasswordConfigured && sameProxy(initial.proxy, proxy);
   const submit = async () => {
     if (!form.name.trim() || !form.host.trim() || !form.username.trim()) {
       setError(t("请填写名称、主机和用户名"));
@@ -57,6 +63,13 @@ export function ResourceEditor({ initial, groups, profiles, sharedCredentials = 
     if (form.proxyJump.some((hop) => !hop.profileId)) {
       setError(t("请选择每台跳板服务器"));
       return;
+    }
+    if (form.proxyType) {
+      const port = Number(form.proxyPort);
+      if (!form.proxyHost.trim() || !Number.isInteger(port) || port < 1 || port > 65535) {
+        setError(t("请填写代理地址和 1-65535 之间的端口"));
+        return;
+      }
     }
     setBusy(true);
     setError(null);
@@ -86,6 +99,7 @@ export function ResourceEditor({ initial, groups, profiles, sharedCredentials = 
         defaultProjectPath: form.defaultProjectPath.trim() || null,
         loginCommand: form.loginCommand.trim() || null,
         execPolicy: form.execPolicy || null,
+        proxy,
         proxyJump: form.proxyJump.map((hop) => ({ profileId: hop.profileId }))
       });
       const primaryRef = form.authKind === "password" ? saved.credentialRefs.password : saved.credentialRefs.privateKey;
@@ -95,6 +109,10 @@ export function ResourceEditor({ initial, groups, profiles, sharedCredentials = 
         if (form.passphrase) await credentialWrite(credentials, saved.credentialRefs.passphrase, form.passphrase);
         else if (form.clearPassphrase) await credentialUnset(credentials, saved.credentialRefs.passphrase);
       }
+      // The host retires the previous slot on endpoint changes. Always apply
+      // this submission to the new slot, including the first proxy save.
+      if (form.proxyType && form.proxySecret) await credentialWrite(credentials, saved.credentialRefs.proxyPassword, form.proxySecret);
+      else if (hasSavedProxyPassword && form.clearProxySecret) await credentialUnset(credentials, saved.credentialRefs.proxyPassword);
       // Optional second factor for dual-factor devices (AuthenticationMethods
       // password,publickey or the reverse): stored in the opposite-kind slot.
       const secondaryRef = form.authKind === "password" ? saved.credentialRefs.privateKey : saved.credentialRefs.password;
@@ -186,6 +204,26 @@ export function ResourceEditor({ initial, groups, profiles, sharedCredentials = 
               {form.profileId
                 ? <ResourceWorkspaces api={api} profileId={form.profileId} projectPath={form.defaultProjectPath} />
                 : <div style={styles.advNotice}>{t("远程工作区需要先保存这台服务器——保存后回到「高级选项」即可把工作区绑定到它的目录。")}</div>}
+            </div>
+            <div style={{ gridColumn: "span 2", minWidth: 0 }}>
+              <Field label={t("网络代理（可选）")} hint={t("作用于本资源建立的第一条连接：有跳板机时是第一台跳板。")}>
+                <div style={{ display: "grid", gap: 6 }}>
+                  <select value={form.proxyType} onChange={set("proxyType")} style={styles.input}>
+                    <option value="">{t("不使用代理")}</option>
+                    <option value="socks5">SOCKS5</option>
+                    <option value="http">HTTP CONNECT</option>
+                  </select>
+                  {form.proxyType && <>
+                    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr)", gap: 6 }}>
+                      <input value={form.proxyHost} onChange={set("proxyHost")} placeholder={t("代理地址，如 127.0.0.1")} style={styles.input} />
+                      <input value={form.proxyPort} onChange={set("proxyPort")} placeholder={form.proxyType === "socks5" ? "1080" : "8080"} inputMode="numeric" style={styles.input} />
+                    </div>
+                    <input value={form.proxyUsername} onChange={set("proxyUsername")} placeholder={t("代理用户名（可选，无需认证可留空）")} style={styles.input} />
+                    <input type="password" value={form.proxySecret} onChange={set("proxySecret")} placeholder={hasSavedProxyPassword ? t("已保存代理密码；留空保持不变") : t("代理密码（可选）")} style={styles.input} />
+                    {hasSavedProxyPassword && <Check label={t("清除已保存的代理密码")} checked={form.clearProxySecret} onChange={set("clearProxySecret")} />}
+                  </>}
+                </div>
+              </Field>
             </div>
             <Field label={t("主机指纹校验")}>
               <select value={form.hostKeyMode} onChange={set("hostKeyMode")} style={styles.input}>

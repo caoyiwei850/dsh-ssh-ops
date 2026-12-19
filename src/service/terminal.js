@@ -473,6 +473,9 @@ export class TerminalMethods {
       this.activeConnectionId = null;
     }
     try { conn.client.end(); } catch {}
+    // A disconnect during the proxy handshake has no ssh2 client to end yet.
+    try { conn.pendingSocket?.destroy?.(); } catch {}
+    conn.pendingSocket = undefined;
     for (const hop of conn.hops ?? []) { try { hop.end(); } catch {} }
     conn.hops = [];
     return { ok: true, value: { disconnected: true } };

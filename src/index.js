@@ -43,6 +43,7 @@ import {
   SETTINGS_ROW_ID,
   loadSettingsRecord
 } from "./service/domains.js";
+export { proxyDialTarget } from "./service/shared.js";
 import { applyMixins } from "./service/mixin.js";
 import { RemoteWorkspaceMethods } from "./service/workspace.js";
 import { ConnectionMethods } from "./service/connection.js";

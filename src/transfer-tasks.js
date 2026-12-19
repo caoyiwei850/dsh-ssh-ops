@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { proxyIdentity } from "./profile-connection.js";
 import { dirname } from "node:path";
 
 const activeOwners = new Set();
@@ -14,7 +15,10 @@ export function transferConnectionIdentity(connection) {
   if (typeof connection?.host !== "string" || !connection.host || typeof connection.username !== "string" || !connection.username) return null;
   const hops = connection.proxyJump ?? [];
   if (!Array.isArray(hops) || hops.some((hop) => typeof hop?.host !== "string" || !hop.host || typeof hop.username !== "string" || !hop.username)) return null;
-  return JSON.stringify([connection.host.toLowerCase(), connection.port ?? 22, connection.username, connection.profileId ?? null, hops.map((hop) => [hop.host.toLowerCase(), hop.port ?? 22, hop.username])]);
+  const route = [connection.host.toLowerCase(), connection.port ?? 22, connection.username, connection.profileId ?? null, hops.map((hop) => [hop.host.toLowerCase(), hop.port ?? 22, hop.username])];
+  // Preserve existing direct-route journals.
+  if (connection.proxy) route.push(proxyIdentity(connection.proxy));
+  return JSON.stringify(route);
 }
 
 /** Durable inventory of resumable partials; completed history stays in memory. */

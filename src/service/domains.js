@@ -6,7 +6,7 @@
 import { defineDomain, domainTable } from "@deepseek-ai/dsh-storage-domain";
 import { z } from "zod";
 import { normalizeAllowList, normalizeExactRules, normalizePolicy } from "../safety.js";
-import { featureSettingsSchema } from "../schemas.js";
+import { featureSettingsSchema, proxyConfigSchema } from "../schemas.js";
 
 export const profileRecordSchema = z.object({
   name: z.string(),
@@ -20,6 +20,10 @@ export const profileRecordSchema = z.object({
   hostKeyMode: z.string().optional(),
   agentForward: z.boolean().optional(),
   downloadRemoteHash: z.boolean().optional(),
+  // Optional outbound proxy for the first TCP dial (absent/null = direct).
+  // Optional so records saved before this feature load without a migration.
+  proxy: proxyConfigSchema.nullable().optional(),
+  proxyRevision: z.string().uuid().optional(),
   // Optional shared credential and jump chain.  Both are optional so the
   // domain can read every pre-0.3.3 resource without migration.
   credentialId: z.string().uuid().nullable().optional(),

@@ -206,7 +206,7 @@ export class StreamRouteMethods {
         const { connection, sftp } = prepared;
         const profile = connection?.profileId && this.profileTable?.get(connection.profileId);
         if (profile?.downloadRemoteHash && (attrs.mode & 0o170000) === 0o100000
-          && findReusableProfileConnection([connection], connection.profileId, { reuseExisting: true, target: profile })) {
+          && findReusableProfileConnection([connection], connection.profileId, { reuseExisting: true, lookup: (id) => this.requireProfileTable().get(id), target: profile })) {
           digest = await readRemoteDigest(connection.client, sftp, remotePath, {
             signal: controller.signal, timeoutMs: DOWNLOAD_REMOTE_HASH_TIMEOUT_MS, canonicalize: true
           });

@@ -4,6 +4,8 @@
  * Methods of SshOpsService, installed onto its prototype by applyMixins()
  * in src/index.js; `this` is always the live service instance.
  */
+import { matchesRoute, profileProxyPasswordRef } from "../profile-connection.js";
+import { connectThroughProxy, isProxyAuthError, isTransientProxyError, ProxyError } from "../ssh-proxy.js";
 import { randomUUID } from "node:crypto";
 import net from "node:net";
 import { credentialRef } from "@deepseek-ai/dsh-credentials";
@@ -24,6 +26,7 @@ import {
   KEEPALIVE_INTERVAL_MS,
   KEEPALIVE_COUNT_MAX,
   CONNECT_RETRIES,
+  proxyDialTarget,
   LEGACY_VRP_ALGORITHMS,
   isKexMismatchError,
   Client,
@@ -133,6 +136,14 @@ export class ConnectionMethods {
       username: connectConfig.username,
       name: request.name,
       profileId,
+      // Outbound proxy (null = direct). The record keeps the config only; the
+      // password is resolved from the credential store below and never leaves
+      // the host half.
+      proxy: request.proxy ?? null,
+      proxyRevision: request.proxyRevision,
+      jumpOverride: request.jumpOverride,
+      /** Socket dialed by the outbound proxy while its handshake is running. */
+      pendingSocket: undefined,
       sessions: new Set(),
       sftp: null,
       tunnels: new Map(),
@@ -296,15 +307,90 @@ export class ConnectionMethods {
       // the previous one via forwardOut, producing a stream that becomes the
       // `sock` of the target connection. On failure the whole chain is torn down.
       let sock;
+      // Outbound proxy first: it wraps the FIRST TCP dial — the first jump host
+      // when a chain is configured, otherwise the target itself. Later hops
+      // travel inside that transport, exactly like OpenSSH's ProxyCommand.
+      let password;
+      if (record.profileId !== undefined) {
+        const lookup = (id) => this.requireProfileTable().get(id);
+        const current = () => {
+          const saved = lookup(record.profileId);
+          return saved && matchesRoute(record, record.jumpOverride ? { ...saved, proxyJump: record.jumpOverride } : saved, lookup);
+        };
+        const stale = () => ({ ok: false, error: fail("route-changed", "Saved SSH route changed. Open a new connection.") });
+        if (!current()) return stale();
+        if (record.proxy) {
+          if (diagnostic) diagnostic.stage = "proxy";
+          try {
+            const ref = credentialRef(profileProxyPasswordRef(record.profileId, record.proxyRevision));
+            const secret = await this.ctx.credentials.resolve(ref);
+            if (secret !== undefined && typeof secret?.value !== "string") throw new Error();
+            password = secret?.value;
+          } catch {
+            return { ok: false, error: fail("proxy-auth", "Cannot read the proxy credential") };
+          }
+          if (!current()) return stale();
+          if (record.closing) return { ok: false, error: fail("connect-cancelled", "Connection closed") };
+        }
+      }
+      if (record.proxy) {
+        // The proxy is its own diagnostic stage: "the proxy refused us" and
+        // "the server is unreachable" are different problems with different
+        // owners, and the report is what the operator acts on.
+        if (diagnostic) diagnostic.stage = "proxy";
+        try {
+          sock = await connectThroughProxy(record.proxy, proxyDialTarget(record), {
+            password,
+            timeoutMs: Math.min(record.connectConfig.readyTimeout ?? 20000, 15000),
+            // Cancellation has to reach the socket while the handshake is still
+            // running: publish it on the record so cancelProfileConnect can
+            // destroy it instead of waiting for the timeout.
+            onSocket: (socket) => { record.pendingSocket = socket; }
+          });
+          diagnostic?.mark("proxy");
+        } catch (error) {
+          record.pendingSocket = undefined;
+          lastError = error;
+          // Cancellation is not a proxy failure: destroying the pending socket
+          // is what "cancel" does, so report it as such instead of surfacing a
+          // scary "proxy closed the connection" for a user-initiated action.
+          if (record.closing) return { ok: false, error: fail("connect-cancelled", `connection "${record.id}" was closed`) };
+          // A rejected credential is permanent: retrying it only risks a
+          // lockout, and the honest answer is not "server unreachable".
+          if (isProxyAuthError(error)) {
+            return { ok: false, error: fail("proxy-auth", `${t("代理认证失败")} (${record.proxy.host}:${record.proxy.port}): ${error.message}`) };
+          }
+          // A proxy that refuses this target (policy, 4xx/5xx, unsupported
+          // request) will refuse it again: surface it instead of spending the
+          // retry budget and flattening the code to "connect-failed".
+          if (!isTransientProxyError(error)) {
+            return { ok: false, error: fail(error.code ?? "proxy-refused", error.message) };
+          }
+          if (record.closing || attempt >= retries) break;
+          await this.sleep(Math.min(2000, 500 * 2 ** attempt));
+          continue;
+        }
+      }
       if (record.proxyJump.length > 0) {
         try {
           if (diagnostic) diagnostic.stage = "jump";
-          const chain = await this.connectChain(record.proxyJump, record.connectConfig.host, record.connectConfig.port, diagnostic !== undefined);
+          const chain = await this.connectChain(record.proxyJump, record.connectConfig.host, record.connectConfig.port, { initialSock: sock, diagnostic: diagnostic !== undefined });
           diagnostic?.mark("jump");
+          // A reconnect used to overwrite this list without closing the old
+          // clients, leaking one SSH transport (and now one proxy connection)
+          // per reconnect.
+          for (const hop of record.hops ?? []) { try { hop.end(); } catch {} }
+          record.pendingSocket = undefined;
           record.hops = chain.hops;
           sock = chain.sock;
         } catch (error) {
           lastError = error;
+          // The proxy socket seeded this attempt; a failed chain leaves it open.
+          try { sock?.destroy?.(); } catch {}
+          sock = undefined;
+          // The published socket is gone: leaving it here let cancel/disconnect
+          // destroy a dead object and made the record look mid-handshake.
+          record.pendingSocket = undefined;
           if (error?.code === "host-key-mismatch" || error?.code === "host-key-unseen" || error?.code === "host-key-error") {
             return { ok: false, error: fail(error.code, error.message) };
           }
@@ -314,7 +400,6 @@ export class ConnectionMethods {
         }
       }
       if (diagnostic) {
-        if (sock !== undefined) diagnostic.mark("network");
         diagnostic.stage = sock === undefined ? "network" : "handshake";
       }
       // A peer whose banner ssh2 refused gets one more attempt with that line
@@ -327,6 +412,9 @@ export class ConnectionMethods {
           lastError = error;
           for (const hop of record.hops) { try { hop.end(); } catch {} }
           record.hops = [];
+          try { sock?.destroy?.(); } catch {}
+          sock = undefined;
+          record.pendingSocket = undefined;
           if (record.closing || attempt >= retries) break;
           await this.sleep(Math.min(2000, 500 * 2 ** attempt));
           continue;
@@ -349,7 +437,10 @@ export class ConnectionMethods {
           client.once("ready", onReady);
           if (diagnostic) {
             client.once("connect", () => {
-              diagnostic.mark("network");
+              // An injected socket is already connected, so ssh2 emits this at
+              // once for a proxy/jump transport too. Only a direct dial proves
+              // the network stage; otherwise the proxy stage already covered it.
+              if (!record.proxy) diagnostic.mark("network");
               diagnostic.stage = "handshake";
             });
             client.on("handshake", () => {
@@ -390,6 +481,8 @@ export class ConnectionMethods {
             tryKeyboard: config.tryKeyboard
           });
           if (sock !== undefined) config.sock = sock;
+          // ssh2 owns the socket from here; cancellation goes through client.end().
+          record.pendingSocket = undefined;
           this.attachHostVerifier(config, record, record.host, record.port, record.hostKeyMode);
           if (diagnostic && config.hostVerifier) {
             const verify = config.hostVerifier;
@@ -412,14 +505,23 @@ export class ConnectionMethods {
         if (record.hostKeyMismatch) {
           for (const hop of record.hops) { try { hop.end(); } catch {} }
           record.hops = [];
+          try { sock?.destroy?.(); } catch {}
+          sock = undefined;
           return { ok: false, error: this.hostKeyError(record.hostKeyMismatch) };
         }
         lastError = error;
         // A cancelled connect must not spend its remaining retry attempts.
-        if (record.closing) break;
-        // Tear down hops on failure so the retry starts fresh.
+        if (record.closing) {
+          try { sock?.destroy?.(); } catch {}
+          sock = undefined;
+          break;
+        }
+        // Tear down hops on failure so the retry starts fresh; the proxy
+        // socket (or the chain's final stream) is ours to release too.
         for (const hop of record.hops) { try { hop.end(); } catch {} }
         record.hops = [];
+        try { sock?.destroy?.(); } catch {}
+        sock = undefined;
         // ssh2's ident parser refuses a handful of banners that OpenSSH accepts
         // and reports them as a bare "Invalid identification string" — naming
         // neither the peer nor the offending line. Retry ONCE with that line
@@ -466,6 +568,12 @@ export class ConnectionMethods {
     }
     if (record.closing) {
       return { ok: false, error: fail("connect-cancelled", `connection "${record.id}" was closed`) };
+    }
+    // Exhausted retries at the proxy stage keep their own code: "the proxy is
+    // unreachable" is a different problem from "the SSH handshake failed", and
+    // flattening it to connect-failed hides that from the diagnostic report.
+    if (lastError instanceof ProxyError) {
+      return { ok: false, error: fail(lastError.code, `${record.username}@${record.host}:${record.port}: ${lastError.message}`) };
     }
     // Structured diagnosis instead of ssh2's bare one-liner: what stage died,
     // which methods were tried, what the server still accepts, and the next
@@ -523,9 +631,12 @@ export class ConnectionMethods {
    * list of hop clients (for teardown). Each hop config is an inline object
    * {host, port, username, auth, readyTimeout}.
    */
-  async connectChain(proxyJump, targetHost, targetPort, diagnostic = false) {
+  async connectChain(proxyJump, targetHost, targetPort, { initialSock, diagnostic = false } = {}) {
     const hops = [];
-    let sock;
+    // Seeded by the outbound proxy when one is configured: the first hop then
+    // speaks through the tunnel instead of dialling TCP itself. Named options
+    // keep a stray boolean from being read as a socket.
+    let sock = initialSock;
     for (let index = 0; index < proxyJump.length; index += 1) {
       const hopConfig = proxyJump[index];
       const hopConnectConfig = {
@@ -708,7 +819,12 @@ export class ConnectionMethods {
           // a possibly re-provisioned or impersonated server: stop retrying and
           // let the operator decide (forget the key or investigate).
           const code = connected.error?.code;
-          if (code === "host-key-mismatch" || code === "host-key-unseen" || code === "host-key-error") {
+          // Permanent failures must not be retried forever. host-key problems
+          // were already here; the proxy codes join them because a rejected
+          // credential or a policy refusal will be rejected again — retrying it
+          // every 30s is exactly the lockout risk the design warns about.
+          if (code === "host-key-mismatch" || code === "host-key-unseen" || code === "host-key-error"
+            || code === "route-changed" || code === "proxy-auth" || code === "proxy-refused" || code === "connect-cancelled") {
             for (const waiter of record.reconnectWaiters.splice(0)) waiter(false);
             return;
           }

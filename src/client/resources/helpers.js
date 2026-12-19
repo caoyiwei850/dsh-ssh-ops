@@ -26,6 +26,15 @@ export function emptyForm(defaultUsername) {
     defaultProjectPath: "",
     loginCommand: "",
     execPolicy: "",
+    // Outbound proxy (empty type = direct connection). The password is written
+    // straight to the credential store and never kept in component state after
+    // save, matching the SSH secret fields above.
+    proxyType: "",
+    proxyHost: "",
+    proxyPort: "",
+    proxyUsername: "",
+    proxySecret: "",
+    clearProxySecret: false,
     proxyJump: [],
     secret: "",
     passphrase: "",
@@ -53,6 +62,10 @@ export function profileToForm(profile) {
     defaultProjectPath: profile.defaultProjectPath ?? "",
     loginCommand: profile.loginCommand ?? "",
     execPolicy: profile.execPolicy ?? "",
+    proxyType: profile.proxy?.type ?? "",
+    proxyHost: profile.proxy?.host ?? "",
+    proxyPort: profile.proxy ? String(profile.proxy.port) : "",
+    proxyUsername: profile.proxy?.username ?? "",
     proxyJump: (profile.proxyJump ?? []).map((hop) => ({ ...hop, authKind: hop.authKind ?? "credential", password: "", privateKey: "", passphrase: "" }))
   };
 }

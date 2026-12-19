@@ -180,8 +180,11 @@ export class RemoteWorkspaceMethods {
       connection = await this.requireRemoteWorkspaceConnection(record);
     } else {
       const selected = this.connections.get(request.connectionId);
-      const reusable = selected === undefined ? null
-        : findReusableProfileConnection([selected], record.profileId, { reuseExisting: true });
+      // `target` carries the saved route (proxy included): without it a live
+      // transport built through the old proxy would still look reusable.
+      const target = this.requireProfileTable().get(record.profileId);
+      const reusable = selected === undefined || !target ? null
+        : findReusableProfileConnection([selected], record.profileId, { reuseExisting: true, lookup: (id) => this.requireProfileTable().get(id), target });
       if (reusable === null) {
         throw new RemoteWorkspacePathError(
           `this workspace is bound to ${record.remotePath} on another server; omit connection_id or pass a live connection to its saved SSH resource`,
@@ -241,11 +244,12 @@ export class RemoteWorkspaceMethods {
    */
   async requireRemoteWorkspaceConnection(record) {
     const previousActiveConnectionId = this.activeConnectionId;
-    const reusable = findReusableProfileConnection([...this.connections.values()], record.profileId, { reuseExisting: true });
+    const savedProfile = this.requireProfileTable().get(record.profileId);
+    const reusable = findReusableProfileConnection([...this.connections.values()], record.profileId, { reuseExisting: true, lookup: (id) => this.requireProfileTable().get(id), target: savedProfile });
     if (reusable !== null) {
       return this.revealRemoteWorkspaceConnection(reusable, { reused: true, previousActiveConnectionId });
     }
-    const profile = this.requireProfileTable().get(record.profileId);
+    const profile = savedProfile;
     if (profile === undefined) {
       throw new RemoteWorkspacePathError(`the SSH resource bound to this workspace no longer exists`, REMOTE_WORKSPACE_OFFLINE);
     }

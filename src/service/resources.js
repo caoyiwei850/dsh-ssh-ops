@@ -5,7 +5,7 @@
  * in src/index.js; `this` is always the live service instance.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { findReusableProfileConnection } from "../profile-connection.js";
+import { findReusableProfileConnection, matchesRoute, profileProxyPasswordRef, sameProxy } from "../profile-connection.js";
 import { resolveProfileRef, AUTO_CONNECT_DISABLED_MESSAGE } from "../agent-connect.js";
 import { credentialRef } from "@deepseek-ai/dsh-credentials";
 import { fail } from "../envelope.js";
@@ -99,12 +99,13 @@ export class ResourceMethods {
     const refs = shared ? sharedCredentialRefs(record.credentialId) : profileCredentialRefs(profileId);
     const primaryRef = record.authKind === "password" ? refs.password : refs.privateKey;
     const secondaryRef = record.authKind === "password" ? refs.privateKey : refs.password;
-    const [primary, passphrase, secondary] = await Promise.all([
+    const [primary, passphrase, secondary, proxyPassword] = await Promise.all([
       this.ctx.credentials.describe(credentialRef(primaryRef)),
       this.ctx.credentials.describe(credentialRef(refs.passphrase)),
-      this.ctx.credentials.describe(credentialRef(secondaryRef))
+      this.ctx.credentials.describe(credentialRef(secondaryRef)),
+      this.ctx.credentials.describe(credentialRef(profileProxyPasswordRef(profileId, record.proxyRevision)))
     ]);
-    const connected = [...this.connections.values()].some((connection) => connection.profileId === profileId);
+    const connected = [...this.connections.values()].some((connection) => connection.profileId === profileId && matchesRoute(connection, record, (id) => this.requireProfileTable().get(id)));
     const group = record.groupId === null ? undefined : this.requireGroupTable().get(record.groupId);
     return {
       profileId,
@@ -122,6 +123,8 @@ export class ResourceMethods {
       defaultProjectPath: record.defaultProjectPath ?? null,
       loginCommand: record.loginCommand ?? null,
       execPolicy: ["standard", "custom", "allowAll"].includes(record.execPolicy) ? record.execPolicy : null,
+      proxy: record.proxy ?? null,
+      proxyPasswordConfigured: proxyPassword.configured,
       groupId: group === undefined ? null : record.groupId,
       groupName: group?.name ?? null,
       credentialConfigured: primary.configured,
@@ -141,7 +144,7 @@ export class ResourceMethods {
         live.set(connection.profileId, group);
       }
       const profiles = [...this.requireProfileTable().entries()].map(([profileId, record]) => {
-        const connection = findReusableProfileConnection(live.get(profileId) ?? [], profileId, { reuseExisting: true, target: record });
+        const connection = findReusableProfileConnection(live.get(profileId) ?? [], profileId, { reuseExisting: true, lookup: (id) => this.requireProfileTable().get(id), target: record });
         const { name, host, port, username } = record;
         return { profileId, name, host, port, username, connectionId: connection?.id ?? null };
       });
@@ -244,6 +247,10 @@ export class ResourceMethods {
         const result = await this.profileSave({
           name: entry.name, host: entry.host, port: entry.port, username: entry.username, authKind: entry.authKind,
           groupId: request.selection.groupId,
+          // A standard ProxyCommand shape becomes a real proxy config; the
+          // proxy password (if the proxy needs one) is filled in afterwards in
+          // the resource editor — the import never carries a secret.
+          ...(entry.proxy ? { proxy: entry.proxy } : {}),
           proxyJump: entry.hops.map((hop) => ({ profileId: available.get(key(hop)) }))
         });
         if (result.ok) {
@@ -313,6 +320,12 @@ export class ResourceMethods {
       const execPolicy = Object.hasOwn(request, "execPolicy")
         ? request.execPolicy
         : (previous?.execPolicy ?? null);
+      // Explicit null clears the proxy; an omitted field keeps the stored one.
+      const proxy = Object.hasOwn(request, "proxy") ? (request.proxy ?? null) : (previous?.proxy ?? null);
+      // A removed or replaced proxy must not keep the old password: leaving it
+      // behind means the next proxy silently receives the previous proxy's
+      // credential. Replacing is detected by identity, not just by "was null".
+      const proxyChanged = !sameProxy(proxy, previous?.proxy ?? null);
       const seenJumpProfiles = new Set();
       for (const hop of proxyJump) {
         if (hop.profileId) {
@@ -339,6 +352,8 @@ export class ResourceMethods {
         defaultProjectPath,
         loginCommand,
         execPolicy: ["standard", "custom", "allowAll"].includes(execPolicy) ? execPolicy : null,
+        proxy,
+        ...(proxy ? { proxyRevision: proxyChanged ? randomUUID() : previous?.proxyRevision } : {}),
         proxyJump,
         groupId,
         createdAt: previous?.createdAt ?? now,
@@ -357,11 +372,18 @@ export class ResourceMethods {
         this.defaultUsername = record.username;
         await this.patchSettingsRecord((previous) => ({ ...previous, defaultUsername: record.username }));
       } catch {}
+      // Applied after the record is stored so a failed write leaves the old
+      // secret consistent with the old record. Only a resource that HAD a proxy
+      // can have a stale password, and an unchanged proxy keeps it: profileSave
+      // never carries the secret itself (the client writes it separately).
+      if ((previous?.proxy ?? null) !== null && (proxy === null || proxyChanged)) {
+        try { await this.ctx.credentials.unset(credentialRef(profileProxyPasswordRef(profileId, previous.proxyRevision))); } catch {}
+      }
       return {
         ok: true,
         value: {
           profile: await this.profilePublic(profileId, record),
-          credentialRefs: { ...(record.credentialId ? sharedCredentialRefs(record.credentialId) : profileCredentialRefs(profileId)), proxyJumpPasswords: (record.proxyJump ?? []).map((_, index) => profileJumpPasswordRef(profileId, index)), proxyJumpPrivateKeys: (record.proxyJump ?? []).map((_, index) => profileJumpPrivateKeyRef(profileId, index)), proxyJumpPassphrases: (record.proxyJump ?? []).map((_, index) => profileJumpPassphraseRef(profileId, index)) }
+          credentialRefs: { ...(record.credentialId ? sharedCredentialRefs(record.credentialId) : profileCredentialRefs(profileId)), proxyPassword: profileProxyPasswordRef(profileId, record.proxyRevision), proxyJumpPasswords: (record.proxyJump ?? []).map((_, index) => profileJumpPasswordRef(profileId, index)), proxyJumpPrivateKeys: (record.proxyJump ?? []).map((_, index) => profileJumpPrivateKeyRef(profileId, index)), proxyJumpPassphrases: (record.proxyJump ?? []).map((_, index) => profileJumpPassphraseRef(profileId, index)) }
         }
       };
     } catch (error) {
@@ -377,7 +399,7 @@ export class ResourceMethods {
       const refs = profileCredentialRefs(request.profileId);
       // Only names derived from this resource id are ever removed. A live SSH
       // transport keeps running; deletion only forgets future quick-connect.
-      await Promise.all([...Object.values(refs), ...Array.from({ length: 8 }, (_, index) => [profileJumpPasswordRef(request.profileId, index), profileJumpPrivateKeyRef(request.profileId, index), profileJumpPassphraseRef(request.profileId, index)]).flat()].map(async (ref) => await this.ctx.credentials.unset(credentialRef(ref))));
+      await Promise.all([...Object.values(refs), profileProxyPasswordRef(request.profileId, record.proxyRevision), ...Array.from({ length: 8 }, (_, index) => [profileJumpPasswordRef(request.profileId, index), profileJumpPrivateKeyRef(request.profileId, index), profileJumpPassphraseRef(request.profileId, index)]).flat()].map(async (ref) => await this.ctx.credentials.unset(credentialRef(ref))));
       await table.delete(request.profileId);
       // A remote-workspace binding without its resource is unmanageable: the
       // editor only lists bindings of an existing resource, so an orphan row
@@ -417,7 +439,8 @@ export class ResourceMethods {
       const reusable = findReusableProfileConnection([...this.connections.values()], request.profileId, {
         reuseExisting: request.reuseExisting,
         target: record,
-        hasProxyJumpOverride: request.proxyJumpProfileIds?.length > 0
+        lookup: (id) => this.requireProfileTable().get(id),
+        hasProxyJumpOverride: request.proxyJumpProfileIds !== undefined
       });
       if (reusable) {
         const value = { connectionId: reusable.id, host: reusable.host, port: reusable.port, username: reusable.username };
@@ -441,7 +464,7 @@ export class ResourceMethods {
           const jumpRefs = jump.credentialId ? sharedCredentialRefs(jump.credentialId) : profileCredentialRefs(hop.profileId);
           const auth = await this.resolveCredentialAuth(jumpRefs, jump.authKind);
           if (auth === undefined) return { ok: false, error: fail("credential-missing", `jump host "${jump.name}" has no saved credential`) };
-          proxyJump.push({ host: jump.host, port: jump.port, username: jump.username, hostKeyMode: jump.hostKeyMode, auth });
+          proxyJump.push({ profileId: hop.profileId, host: jump.host, port: jump.port, username: jump.username, hostKeyMode: jump.hostKeyMode, auth });
           continue;
         }
         if ((hop.authKind ?? "credential") === "password") {
@@ -474,6 +497,8 @@ export class ResourceMethods {
         readyTimeout: request.readyTimeout,
         retries: request.retries,
         auth: targetAuth,
+        ...(record.proxy ? { proxy: record.proxy, proxyRevision: record.proxyRevision } : {}),
+        ...(request.proxyJumpProfileIds ? { jumpOverride: configuredHops } : {}),
         ...(proxyJump.length > 0 ? { proxyJump } : {})
       }, request.profileId, diagnostic);
     } catch (error) {
@@ -487,7 +512,7 @@ export class ResourceMethods {
     try {
       const connected = await this.profileConnect({ profileId, readyTimeout: 7000, retries: 0 }, diagnostic);
       if (!connected.ok) {
-        const knownCode = ["no-profile", "credential-missing", "jump-cycle", "host-key-mismatch", "host-key-unseen", "host-key-error"].includes(connected.error.code)
+        const knownCode = ["no-profile", "credential-missing", "jump-cycle", "host-key-mismatch", "host-key-unseen", "host-key-error", "proxy-auth", "proxy-refused", "proxy-unreachable"].includes(connected.error.code)
           ? connected.error.code : "connect-failed";
         diagnostic.mark(diagnostic.stage, "failed", knownCode);
       } else {
@@ -544,6 +569,10 @@ export class ResourceMethods {
         cancelled += 1;
         try { for (const hop of record.hops) { hop.end(); } } catch {}
         record.hops = [];
+        // The proxy handshake is not an ssh2 client yet: without this the
+        // cancellation only takes effect when the connect timeout fires.
+        try { record.pendingSocket?.destroy?.(); } catch {}
+        record.pendingSocket = undefined;
         try { record.client?.end(); } catch {}
       }
       return { ok: true, value: { cancelled } };

@@ -38,6 +38,22 @@ export const LEGACY_VRP_ALGORITHMS = Object.freeze({
   kex: { append: ["diffie-hellman-group14-sha1"] }
 });
 /**
+ * The endpoint the outbound proxy has to tunnel to: the FIRST JUMP HOST when a
+ * chain is configured, otherwise the target itself. This mirrors OpenSSH, where
+ * ProxyCommand applies to the connection the client makes — with `-J`, that
+ * connection ends at the first jump, not at the final host.
+ *
+ * @param {{connectConfig: {host: string, port: number}, proxyJump?: Array<{host: string, port?: number}>}} record
+ * @returns {{host: string, port: number}}
+ */
+export function proxyDialTarget(record) {
+  const firstHop = record.proxyJump?.[0];
+  return firstHop === undefined
+    ? { host: record.connectConfig.host, port: record.connectConfig.port }
+    : { host: firstHop.host, port: firstHop.port ?? 22 };
+}
+
+/**
  * True when the handshake failed because the two sides share no KEX algorithm
  * (as opposed to a wrong password, an unreachable host, or a timeout). Only
  * this specific failure justifies retrying with legacy algorithms — matching
