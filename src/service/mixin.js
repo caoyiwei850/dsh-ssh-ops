@@ -7,6 +7,11 @@
  *
  * Mixin methods must not use `super` (its home object would be the mixin).
  * A name defined twice is a programming error and throws at module load.
+ *
+ * @template {Function} T
+ * @param {T} target
+ * @param {Array<Function>} mixins
+ * @returns {T}
  */
 export function applyMixins(target, mixins) {
   for (const mixin of mixins) {

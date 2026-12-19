@@ -32,8 +32,7 @@ function response() {
 // emergency mitigation must reject archive requests before any exec path runs.
 {
   const service = Object.create(SshOpsService.prototype);
-  let archiveCalled = false;
-  service.streamDownloadArchive = async () => { archiveCalled = true; };
+  assert.equal(service.streamDownloadArchive, undefined, "dead archive streaming implementation is removed");
   const res = response();
   service.handleStreamRoute(
     { method: "GET", url: "/ssh-ops/stream/archive?connectionId=c1&path=%2Fdata", socket: {} },
@@ -41,7 +40,6 @@ function response() {
     { requestRejection: () => undefined }
   );
 
-  assert.equal(archiveCalled, false, "archive must never enter the SSH exec implementation");
   assert.equal(res.status, 501);
   assert.deepEqual(JSON.parse(res.body), {
     ok: false,

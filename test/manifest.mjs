@@ -135,7 +135,8 @@ const expectedPackedFiles = [
   "scripts/i18n-pr26-zh.dict.mjs",
   "scripts/install-dev.mjs",
   "scripts/install-test-stubs.mjs",
-  "scripts/package-release.mjs"
+  "scripts/package-release.mjs",
+  "scripts/run-tests.mjs"
 ].sort();
 assert.deepEqual(
   packedFiles,
