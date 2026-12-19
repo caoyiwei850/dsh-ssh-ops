@@ -160,6 +160,7 @@ export async function withRepairedBanner(sock, { timeoutMs = 10000, maxBytes = 8
   if (plan.action === "reject") {
     // Nothing will consume this stream, so it must not be left open and paused.
     sock.destroy();
+    /** @type {Error & {banner?: string}} */
     const error = new Error(t("对端 SSH 横幅无法使用：") + plan.reason);
     error.banner = banner.replace(/[\r\n]+$/, "");
     throw error;
@@ -174,10 +175,15 @@ export async function withRepairedBanner(sock, { timeoutMs = 10000, maxBytes = 8
     read() { sock.resume(); },
     write(chunk, encoding, callback) { sock.write(chunk, encoding, callback); },
     final(callback) { sock.end(callback); },
-    destroy(error, callback) { sock.destroy(); callback(error); },
-    // ssh2 calls this on its transport behind a typeof guard; forwarding it
-    // keeps TCP_NODELAY working even though ssh2 no longer owns the socket.
-    setNoDelay(noDelay) { if (typeof sock.setNoDelay === "function") sock.setNoDelay(noDelay); }
+    destroy(error, callback) { sock.destroy(); callback(error); }
+  });
+  // Duplex only installs recognized stream hooks from its constructor options.
+  // Forward ssh2's TCP option when the transport supports it (jump channels may not).
+  Object.assign(duplex, {
+    setNoDelay(noDelay) {
+      if (typeof sock.setNoDelay === "function") sock.setNoDelay(noDelay);
+      return duplex;
+    }
   });
   // ssh2 attaches no error listener to an injected socket, and an 'error'
   // emission with no listener takes the whole DSH process down. A failure still

@@ -354,6 +354,12 @@ test("withRepairedBanner: splices any duplex, which is what a jump hop gives us"
   const service = makeService();
   const record = { connectConfig: { readyTimeout: 5000 } };
   const stream = await service.openRepairedSock(record, upstream);
+  assert.doesNotThrow(() => stream.setNoDelay(true), "jump channels have no TCP options");
+  const calls = [];
+  upstream.setNoDelay = (value) => calls.push(value);
+  assert.equal(stream.setNoDelay(false), stream);
+  stream.setNoDelay(true);
+  assert.deepEqual(calls, [false, true]);
   const seen = [];
   stream.on("data", (chunk) => seen.push(chunk));
   stream.write(Buffer.from("CLIENT-BYTES"));
