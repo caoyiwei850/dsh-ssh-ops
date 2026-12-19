@@ -35,7 +35,12 @@ for (const doc of ["README.md", "README.en.md", "docs/product-guide.md", "docs/p
     continue;
   }
   const before = text;
-  for (const pattern of VERSIONED) text = text.replace(pattern, (match) => match.replace(/\d+\.\d+\.\d+/, version));
+  // Historical release notes must keep their original tag links.
+  text = text.split("\n").map((line) => {
+    if (line.startsWith("> **v")) return line;
+    for (const pattern of VERSIONED) line = line.replace(pattern, (match) => match.replace(/\d+\.\d+\.\d+/, version));
+    return line;
+  }).join("\n");
   if (text !== before) {
     writeFileSync(path, text);
     changed += 1;

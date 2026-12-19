@@ -22,7 +22,7 @@
 
 补充：`esrecurse@4.3.0` 的 BSD 条款位于 `esrecurse.js` 文件头，而非独立 LICENSE；`@humanfs/types@0.15.0` 在 package.json 和 README 中明确声明 Apache-2.0，但其 npm 包未附许可全文。两者均仅用于构建工具链且未进入 bundle；后者在重新分发完整构建环境时应补带 Apache-2.0 文本。
 
-核查锁文件 SHA-256（LF 换行）：`9e144bcb8aaee5762597eb2d3e44c2d142587524bab5a526db949cddc3d69fd6`。
+核查锁文件 SHA-256（LF 换行）：`0d427ce7a5b08b36dd7112d507bfec3f1694b03a7e1e116463e635343eab0b7a`。
 
 ## 许可分布
 
