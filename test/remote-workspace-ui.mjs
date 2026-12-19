@@ -9,7 +9,7 @@ import { readFile } from "node:fs/promises";
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 
 const panel = await read("src/client/SshPanel.jsx");
-const resources = await read("src/client/SshResources.jsx");
+const resources = await read("src/client/SshResources.jsx") + "\n" + await read("src/client/resources/ResourceEditor.jsx");
 const workspaces = await read("src/client/ResourceWorkspaces.jsx");
 const api = await read("src/client/api.js");
 const descriptors = await read("src/descriptors.js");
@@ -17,7 +17,7 @@ const typert = await read("src/typert.js");
 const messages = await read("src/i18n/messages.en.js");
 
 // ── it lives beside 默认项目目录, not as an SSH panel tab ────────────────────
-assert.match(resources, /import \{ ResourceWorkspaces \} from "\.\/ResourceWorkspaces\.jsx"/, "the resource editor mounts the workspace binder");
+assert.match(resources, /import \{ ResourceWorkspaces \} from "\.\.?\/ResourceWorkspaces\.jsx"/, "the resource editor mounts the workspace binder");
 assert.doesNotMatch(panel, /SshWorkspaces|workspaces/, "the SSH panel no longer carries a workspaces tab");
 assert.match(resources, /<ResourceWorkspaces api=\{api\} profileId=\{form\.profileId\} projectPath=\{form\.defaultProjectPath\} \/>/, "the binder is scoped to the resource being edited and sees its project directory");
 

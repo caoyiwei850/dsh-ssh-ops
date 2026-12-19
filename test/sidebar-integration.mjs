@@ -9,7 +9,16 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 const entry = await readFile(new URL("../src/client/index.jsx", import.meta.url), "utf8");
-const panel = await readFile(new URL("../src/client/SshPanel.jsx", import.meta.url), "utf8");
+const panel = (await Promise.all([
+  readFile(new URL("../src/client/SshPanel.jsx", import.meta.url), "utf8"),
+  readFile(new URL("../src/client/panel/styles.js", import.meta.url), "utf8"),
+  readFile(new URL("../src/client/panel/XtermView.jsx", import.meta.url), "utf8"),
+  readFile(new URL("../src/client/panel/ConnectDialog.jsx", import.meta.url), "utf8"),
+  readFile(new URL("../src/client/panel/BatchDialog.jsx", import.meta.url), "utf8"),
+  readFile(new URL("../src/client/panel/ExecPolicyPill.jsx", import.meta.url), "utf8"),
+  readFile(new URL("../src/client/panel/SnippetParameterForm.jsx", import.meta.url), "utf8"),
+  readFile(new URL("../src/client/panel/connections.js", import.meta.url), "utf8")
+])).join("\n");
 const body = await readFile(new URL("../src/client/SshSidebarBody.jsx", import.meta.url), "utf8");
 const pool = await readFile(new URL("../src/client/terminal-pool.js", import.meta.url), "utf8");
 

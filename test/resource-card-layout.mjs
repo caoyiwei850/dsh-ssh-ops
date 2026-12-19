@@ -7,7 +7,10 @@ import { build } from "esbuild";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
 
-const source = await readFile(new URL("../src/client/SshResources.jsx", import.meta.url), "utf8");
+const source =
+  await readFile(new URL("../src/client/SshResources.jsx", import.meta.url), "utf8") +
+  "\n" +
+  await readFile(new URL("../src/client/resources/styles.js", import.meta.url), "utf8");
 
 assert.doesNotMatch(source, /指纹校验：\{HOST_KEY_MODE_LABELS/, "the resource card omits the long host-key mode summary");
 assert.doesNotMatch(source, /credentialConfigured \? "凭据已保存"/, "the resource card omits authentication and credential-status summaries");

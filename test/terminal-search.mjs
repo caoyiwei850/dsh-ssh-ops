@@ -88,7 +88,10 @@ assert.equal(SEARCH_FIND_OPTIONS.incremental, true, "typing re-searches from the
 
 // ── the pane wiring ─────────────────────────────────────────────────────────
 {
-  const panel = await readFile(new URL("../src/client/SshPanel.jsx", import.meta.url), "utf8");
+  const panel =
+    await readFile(new URL("../src/client/SshPanel.jsx", import.meta.url), "utf8") +
+    "\n" +
+    await readFile(new URL("../src/client/panel/XtermView.jsx", import.meta.url), "utf8");
   const checks = [
     [/import \{ SearchAddon \} from "@xterm\/addon-search"/, "the addon is imported"],
     [/const search = new SearchAddon\(\);\s*\n\s*term\.loadAddon\(search\);/, "each pooled terminal loads the addon once"],
