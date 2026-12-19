@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import ssh2 from "ssh2";
 import SshOpsService from "../src/index.js";
+import { readHostServiceSource } from "./helpers/host-source.mjs";
 
 function fixture(connectClient) {
   const service = Object.create(SshOpsService.prototype);
@@ -70,7 +70,7 @@ test("successful reconnect wakes waiters; timed-out waiters are removed", async 
 
 test("SSH client is read from the CommonJS default export", () => {
   assert.equal(typeof ssh2.Client, "function");
-  const source = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
+  const source = readHostServiceSource();
   assert.match(source, /import ssh2 from ["']ssh2["']/);
   assert.doesNotMatch(source, /import\s*\{\s*Client\s*\}\s*from\s*["']ssh2["']/);
 });

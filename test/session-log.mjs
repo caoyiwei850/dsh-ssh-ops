@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import SshOpsService from "../src/index.js";
+import { readHostServiceSource } from "./helpers/host-source.mjs";
 import { SESSION_LOG_LIMITS, SessionLogStore } from "../src/session-log.js";
 
 const dir = mkdtempSync(join(tmpdir(), "dsh-ssh-ops-logs-"));
@@ -200,7 +201,7 @@ try {
 
 // ── wiring contract: the service and the panel expose exactly these hooks ──
 {
-  const index = await readFile(new URL("../src/index.js", import.meta.url), "utf8");
+  const index = readHostServiceSource();
   const panel = await readFile(new URL("../src/client/SshPanel.jsx", import.meta.url), "utf8");
   const logs = await readFile(new URL("../src/client/SshLogs.jsx", import.meta.url), "utf8");
   const api = await readFile(new URL("../src/client/api.js", import.meta.url), "utf8");

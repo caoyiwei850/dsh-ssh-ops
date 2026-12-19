@@ -3,6 +3,7 @@
 // must not hang or corrupt the tracker.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { readHostServiceSource } from "./helpers/host-source.mjs";
 import { SHELL_FAMILY_PROBE, SHELL_INTEGRATION_BASH_COMMAND, SHELL_INTEGRATION_ZSH_COMMAND, ShellIntegrationTracker, parseShellFamilyProbe, shellIntegrationCommand } from "../src/shell-integration.js";
 import { terminalContextReadResultSchema } from "../src/schemas.js";
 
@@ -135,7 +136,7 @@ const OSC_ST = (payload) => `\x1b]${payload}\x1b\\`;
 
 // ── wiring contract ─────────────────────────────────────────────────────────
 {
-  const index = await readFile(new URL("../src/index.js", import.meta.url), "utf8");
+  const index = readHostServiceSource();
   const tools = await readFile(new URL("../src/tools/ssh-session.js", import.meta.url), "utf8");
   const checks = [
     [index, /shellIntegration: new ShellIntegrationTracker\(\)/, "each session owns a tracker"],
