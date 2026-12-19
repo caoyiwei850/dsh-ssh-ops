@@ -28,7 +28,7 @@ Some development dependencies are incorporated into the shipped bundles. They ar
 | `tr46` | 5.1.1 | MIT |
 | `webidl-conversions` | 7.0.0 | BSD-2-Clause |
 | `whatwg-url` | 14.2.0 | MIT |
-| `zod` | 4.4.3 | MIT |
+| `zod` | 4.6.7 | MIT |
 
 ### Client bundle (including xterm CSS)
 
@@ -37,7 +37,7 @@ Some development dependencies are incorporated into the shipped bundles. They ar
 | `@xterm/addon-fit` | 0.10.0 | MIT |
 | `@xterm/addon-search` | 0.15.0 | MIT |
 | `@xterm/xterm` | 5.5.0 | MIT |
-| `zod` | 4.4.3 | MIT |
+| `zod` | 4.6.7 | MIT |
 
 The highlight worker bundles this plugin's source and no npm package code. External runtime dependencies such as ssh2, mysql2, pg, pg-cursor and redis are installed separately by the package manager with their own license files; retain those files when redistributing an assembled installation. React and DSH peer packages are supplied externally by the host.
 
