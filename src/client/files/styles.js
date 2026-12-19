@@ -1,4 +1,5 @@
 /** Shared inline styles for the SFTP file manager tab. */
+/** @satisfies {Record<string, import("react").CSSProperties>} */
 export const filesStyles = {
   diffColumns: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, overflow: "auto", flex: 1, minHeight: 0 },
   diffText: { whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 12 },

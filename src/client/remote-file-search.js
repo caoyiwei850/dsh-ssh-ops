@@ -1,4 +1,10 @@
 // Search directory names using SFTP listings without following symlinks.
+/**
+ * @param {Function} list
+ * @param {string} root
+ * @param {string} query
+ * @param {{signal?: AbortSignal, maxDirectories?: number, maxResults?: number, timeoutMs?: number}} [options]
+ */
 export async function searchRemoteFiles(list, root, query, { signal, maxDirectories = 200, maxResults = 200, timeoutMs = 15000 } = {}) {
   const queue = [root];
   const results = [];

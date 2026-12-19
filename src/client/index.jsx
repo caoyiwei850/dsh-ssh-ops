@@ -315,7 +315,7 @@ function syncSshTabButton(button, active, { title, activeTitle }) {
  * because the Sidebar's layout store is session-scoped and offers no
  * cross-plugin subscription for the small "is my tab showing" read.
  */
-function SshTabButtonHost({ press, isActive, title, activeTitle, ariaLabel, watchActive }) {
+function SshTabButtonHost({ press, isActive, title, activeTitle = undefined, ariaLabel, watchActive }) {
   React.useEffect(() => {
     const mount = () => {
       const tablist = findConversationTablist();
@@ -326,7 +326,7 @@ function SshTabButtonHost({ press, isActive, title, activeTitle, ariaLabel, watc
       document.querySelectorAll(SSH_TAB_SELECTOR).forEach((button) => {
         if (!tablist.contains(button)) button.remove();
       });
-      let button = tablist.querySelector(SSH_TAB_SELECTOR);
+      let button = /** @type {HTMLButtonElement|null} */ (tablist.querySelector(SSH_TAB_SELECTOR));
       if (!button) {
         button = document.createElement("button");
         button.type = "button";

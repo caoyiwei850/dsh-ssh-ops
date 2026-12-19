@@ -41,7 +41,11 @@ function parse(value) {
 
 // One origin-wide snapshot for every connection and pane. Storage events
 // propagate changes from other DSH windows; same-window changes notify directly.
+/** @param {{ storage?: Storage, eventTarget?: EventTarget }} [options] */
 export function createDisplaySettings({ storage, eventTarget = globalThis } = {}) {
+  /** @type {Readonly<{highlightEnabled: boolean, theme: string, backgrounds?: Record<string,string>,
+   * colors?: Record<string, Record<string, string>>, schemes?: Record<string, ReturnType<typeof normalizeScheme>>,
+   * builtinEnabled?: boolean, customRules?: Readonly<ReturnType<typeof normalizeCustomRules>>}>} */
   let snapshot = DEFAULTS;
   let lastStoredValue;
   try {

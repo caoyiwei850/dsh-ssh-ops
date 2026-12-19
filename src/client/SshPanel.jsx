@@ -71,7 +71,7 @@ class TabErrorBoundary extends Component {
   }
 }
 
-export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSignal, conversationId }) {
+export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSignal = undefined, conversationId }) {
   // Repaint on language change; child tabs re-render with this root.
   useLanguage();
   const ui = useSshUi();

@@ -1,5 +1,5 @@
 /** Prefer the host's icon slot, retaining the legacy icon while it is absent. */
-export function registerSettingsNavIcon({ slots, component, fallback, onError = () => {} }) {
+export function registerSettingsNavIcon({ slots, component, fallback, onError = (_error) => {} }) {
   let stopped = false;
   let fallbackDispose;
   const startFallback = () => {

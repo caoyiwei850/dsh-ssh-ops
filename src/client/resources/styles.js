@@ -1,4 +1,5 @@
 /** Shared inline styles for SSH Resources settings page and dialogs. */
+/** @satisfies {Record<string, import("react").CSSProperties>} */
 export const styles = {
   // Settings owns the foreground color in both light and dark appearances.
   // Do not fall back to a hard-coded dark label here: this client bundle is

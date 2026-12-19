@@ -103,9 +103,9 @@ export function isRemotePathInside(root, candidate) {
  * the result must stay inside the bound workspace root — the remote analogue of the local workspace-write
  * sandbox. Rejecting the escape here (rather than after the write) is what
  * keeps `sftp_write ../../etc/passwd` from being a policy bypass.
- * @param {string} base - normalized absolute directory for relative inputs.
+ * @param {string} basePath - normalized absolute directory for relative inputs.
  * @param {string} input - model-supplied path, absolute or root-relative.
- * @param {string} [workspaceRoot=base] - normalized absolute containment root.
+ * @param {string} [workspaceRoot=basePath] - normalized absolute containment root.
  * @returns {string} the normalized absolute remote path inside the root.
  * @throws {RemoteWorkspacePathError} when the value escapes the root.
  */

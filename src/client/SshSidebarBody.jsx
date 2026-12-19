@@ -23,6 +23,7 @@
 import * as React from "react";
 import { SshPanel } from "./SshPanel.jsx";
 
+/** @satisfies {Record<string, import("react").CSSProperties>} */
 const bodyStyles = {
   root: {
     boxSizing: "border-box",

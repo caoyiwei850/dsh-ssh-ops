@@ -129,6 +129,9 @@ export function sharedCredentialRefs(credentialId) {
  * the reverse, require both factors on the SAME connection). For a password
  * primary the secondary is a key and takes the shared passphrase slot; for a
  * key primary the secondary is a plain password.
+ * @param {string} authKind
+ * @param {string} primaryValue
+ * @param {{secondaryValue?: string, passphraseValue?: string, secondaryPassphraseValue?: string}} [options]
  */
 export function assembleAuth(authKind, primaryValue, { secondaryValue, passphraseValue, secondaryPassphraseValue } = {}) {
   const primary = authKind === "password"

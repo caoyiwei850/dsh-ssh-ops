@@ -1,4 +1,5 @@
 /** Shared inline styles for the database tab. */
+/** @satisfies {Record<string, import("react").CSSProperties>} */
 export const dbStyles = {
   root: { display: "flex", flex: 1, minHeight: 0, gap: 0 },
   // sidebar

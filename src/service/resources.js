@@ -337,6 +337,7 @@ export class ResourceMethods {
         }
         if ((hop.authKind ?? "credential") !== "password" && this.requireCredentialTable().get(hop.credentialId) === undefined) return { ok: false, error: fail("no-credential", `jump-host credential "${hop.credentialId}" does not exist`) };
       }
+      /** @type {import("zod").infer<typeof import("./domains.js").profileRecordSchema>} */
       const record = {
         name: request.name.trim(),
         host: request.host.trim(),

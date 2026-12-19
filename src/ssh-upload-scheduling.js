@@ -19,8 +19,9 @@ export async function scheduleUploadWrite(connection, signal, write) {
   signal?.throwIfAborted();
   if (!hasInteractiveTerminal(connection)) return write();
   const previous = writes.get(connection);
+  /** @type {() => void} */
   let release;
-  const current = new Promise((resolve) => { release = resolve; });
+  const current = new Promise((resolve) => { release = () => resolve(undefined); });
   writes.set(connection, current);
   try {
     await previous;

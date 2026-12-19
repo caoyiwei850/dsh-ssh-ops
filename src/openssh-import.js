@@ -217,6 +217,7 @@ async function readConfig(file, state, depth = 0) {
     const option = /^([a-z][a-z0-9]*)\s*(?:=\s*|\s+)(.+)$/i.exec(line);
     if (!option) continue;
     const key = option[1].toLowerCase();
+    /** @type {string[]} */
     const args = (option[2].match(/"(?:[^"\\]|\\.)*"|[^\s"#]+|#/g) ?? []);
     const comment = args.indexOf("#");
     if (comment !== -1) args.length = comment;

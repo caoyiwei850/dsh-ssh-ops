@@ -99,6 +99,7 @@
     "@deepseek-ai/dsh-typert-protocol": "0.1.2-rc.1",
     "@eslint/js": "^10.0.1",
     "@noble/hashes": "1.8.0",
+    "@types/react": "^18.3.28",
     "@xterm/addon-fit": "0.10.0",
     "@xterm/addon-search": "0.15.0",
     "@xterm/xterm": "5.5.0",
@@ -109,6 +110,7 @@
     "mongodb": "^6.10.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "typescript": "^5.9.3",
     "zod": "^4.6.7"
   },
   "scripts": {
@@ -118,6 +120,7 @@
     "build": "npm run gen:xterm-css && npm run build:host && npm run build:client",
     "prepare": "npm run build",
     "lint": "eslint .",
+    "typecheck": "tsc -p jsconfig.json",
     "bump:readme": "node scripts/bump-readme.mjs",
     "test": "node scripts/run-tests.mjs",
     "install:dev": "node scripts/install-dev.mjs",

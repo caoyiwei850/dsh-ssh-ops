@@ -26,6 +26,8 @@ export const SFTP_DIR_BIG_FILE_BYTES = 512 * 1024;
 /**
  * Run transfer tasks under the scheduling policy. Returns
  * `{ files, bytes, failures }` where `failures` is `[{ path, error }]`.
+ * @param {Array<{size: number, path: string, run: Function}>} tasks
+ * @param {{signal?: AbortSignal, smallConcurrency?: number, bigFileBytes?: number}} [options]
  */
 export async function runTransferTasks(tasks, {
   smallConcurrency = SFTP_DIR_SMALL_CONCURRENCY,

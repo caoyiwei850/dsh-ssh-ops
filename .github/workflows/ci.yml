@@ -32,6 +32,8 @@ jobs:
         run: npm ci
       - name: Lint
         run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
       # lib/ is a build output (never committed) and db-lazy-load asserts the
       # built artifact, so the bundles must exist before the tests run.
       - name: Build host + client bundles

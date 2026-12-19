@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes, scrypt as scryptCallback } from "node:crypto";
 import { promisify } from "node:util";
 
+/** @type {(password: string, salt: Buffer, length: number, options: import("node:crypto").ScryptOptions) => Promise<Buffer>} */
 const scrypt = promisify(scryptCallback);
 const aad = (version) => Buffer.from(`dsh-ssh-ops/ssh-resource-backup/v${version}`, "utf8");
 const MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;

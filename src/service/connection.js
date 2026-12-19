@@ -630,6 +630,10 @@ export class ConnectionMethods {
    * as the `sock` of the target connection. Returns the final stream and the
    * list of hop clients (for teardown). Each hop config is an inline object
    * {host, port, username, auth, readyTimeout}.
+   * @param {Array<Record<string, any>>} proxyJump
+   * @param {string} targetHost
+   * @param {number} targetPort
+   * @param {{initialSock?: import("node:stream").Duplex, diagnostic?: boolean}} [options]
    */
   async connectChain(proxyJump, targetHost, targetPort, { initialSock, diagnostic = false } = {}) {
     const hops = [];
@@ -697,6 +701,7 @@ export class ConnectionMethods {
         if (hopState.hostKeyMismatch) {
           const m = hopState.hostKeyMismatch;
           const hostKeyFailure = this.hostKeyError(m);
+          /** @type {NodeJS.ErrnoException} */
           const hopError = new Error(`proxyJump hop ${index + 1} (${hopConnectConfig.username}@${hopConnectConfig.host}:${hopConnectConfig.port}): ${hostKeyFailure.message}`);
           hopError.code = hostKeyFailure.code;
           throw hopError;

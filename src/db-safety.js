@@ -285,6 +285,7 @@ export function parseDestructiveTarget(sql) {
     if (verb === "SHUTDOWN") return { verb, kind: null, identifier: null };
 
     let i = 1;
+    /** @type {"table" | "database" | "schema"} */
     let kind;
     const kindWord = tokens[i]?.word;
     if (verb === "TRUNCATE") {

@@ -49,7 +49,11 @@ export function applyTerminalTheme(term, theme) {
   try { term.refresh(0, Math.max(0, (term.rows ?? 1) - 1)); } catch {}
 }
 
-/** Watch DSH's theme markers and the OS colour-scheme query. */
+/** Watch DSH's theme markers and the OS colour-scheme query.
+ * @param {{root?: HTMLElement, body?: HTMLElement, getComputedStyle?: typeof window.getComputedStyle,
+ * media?: MediaQueryList, MutationObserver?: typeof window.MutationObserver,
+ * apply?: (theme: ReturnType<typeof getTerminalTheme>) => void}} [options]
+ */
 export function createTerminalThemeWatcher({
   root = typeof document === "undefined" ? undefined : document.documentElement,
   body = typeof document === "undefined" ? undefined : document.body,

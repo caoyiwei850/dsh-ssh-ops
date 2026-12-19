@@ -311,7 +311,7 @@ async function httpHandshake(socket, reader, proxy, password, target, endpoint) 
  *
  * @param {{type: "socks5"|"http", host: string, port: number, username?: string}} proxy
  * @param {{host: string, port: number}} target
- * @param {{password?: string, timeoutMs?: number}} [options]
+ * @param {{password?: string, timeoutMs?: number, onSocket?: (socket: import("node:net").Socket) => void}} [options]
  * @returns {Promise<import("node:net").Socket>}
  */
 export async function connectThroughProxy(proxy, target, { password, timeoutMs = DEFAULT_TIMEOUT_MS, onSocket } = {}) {

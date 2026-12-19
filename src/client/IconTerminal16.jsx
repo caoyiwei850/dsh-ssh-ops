@@ -17,6 +17,7 @@
  */
 import * as React from "react";
 
+/** @param {{size?: number, className?: string, color?: string}} props */
 export function IconTerminal16({ size = 16, className, color = "var(--dsw-static-deepseek-500, #4176e6)" }) {
   return (
     <svg width={size} height={size} className={className} viewBox="0 0 16 16" fill="none" stroke={color} aria-hidden="true">

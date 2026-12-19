@@ -94,6 +94,7 @@ export function applyWorkspaceTheme(theme) {
   for (const [name, value] of Object.entries(colors)) document.documentElement.style.setProperty(`--dsh-ssh-ops-${name}`, value);
 }
 
+/** @satisfies {Record<string, import("react").CSSProperties>} */
 export const panelStyles = {
   /** The workspace fill: fits the official Sidebar's tab body (block parent
    * with a definite height). */

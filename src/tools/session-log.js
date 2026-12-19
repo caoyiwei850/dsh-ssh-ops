@@ -39,7 +39,7 @@ export function registerSessionLogTools(ctx, service) {
         const lines = value.logs.map((log) => {
           const state = log.endedAt === null ? "recording" : `ended${log.exitCode === null ? "" : ` (exit ${log.exitCode})`}`;
           const where = [log.name, log.host].filter(Boolean).join(" @ ") || "unknown host";
-          return `${log.sessionId}  ${log.startedAt}  ${where}  ${Math.round((log.bytes ?? 0) / 1024)}KB${log.truncated ? " [truncated]" : ""}  ${state}`;
+          return `${log.sessionId}  ${log.startedAt}  ${where}  ${Math.round(Number(log.bytes ?? 0) / 1024)}KB${log.truncated ? " [truncated]" : ""}  ${state}`;
         });
         return [{ type: "text", text: lines.join("\n") }];
       }

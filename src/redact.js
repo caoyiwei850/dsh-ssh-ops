@@ -1,4 +1,5 @@
 /** Keep credentials out of model-visible SSH tool results. */
+/** @type {Array<[RegExp, string]>} */
 const RULES = [
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi, "*** private key redacted ***"],
   [/(authorization\s*[:=]\s*bearer\s+)\S+/gi, "$1***"],

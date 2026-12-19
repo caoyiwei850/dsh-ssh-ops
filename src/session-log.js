@@ -32,7 +32,7 @@ function safeId(sessionId) {
 
 export class SessionLogStore {
   /**
-   * @param options - `{ dir, limits? }`; the directory is created lazily.
+   * @param {{dir?: string, limits?: Partial<Record<keyof typeof SESSION_LOG_LIMITS, number>>}} [options] - `{ dir, limits? }`; the directory is created lazily.
    */
   constructor({ dir, limits = {} } = {}) {
     this.dir = dir;
@@ -124,6 +124,10 @@ export class SessionLogStore {
   }
 
   /** Close one session's log and persist its final metadata. */
+  /**
+   * @param {string} sessionId
+   * @param {{exitCode?: number|null, reason?: string}} [options]
+   */
   async end(sessionId, { exitCode = null, reason } = {}) {
     const entry = this.entries.get(sessionId);
     const stream = this.streams.get(sessionId);
@@ -244,6 +248,8 @@ export class SessionLogStore {
    * Case-insensitive substring search over the first `maxSearchBytes` of a log.
    * Line-oriented: a hit reports the line (bounded) and the byte offset of the
    * line's start, so the panel can jump with read().
+   * @param {string} sessionId
+   * @param {{query?: string, maxHits?: number}} [options]
    */
   async search(sessionId, { query, maxHits = this.limits.maxSearchHits } = {}) {
     const needle = String(query ?? "").toLowerCase();

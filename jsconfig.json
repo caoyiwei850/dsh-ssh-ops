@@ -5,6 +5,7 @@
     "moduleResolution": "NodeNext",
     "jsx": "react",
     "checkJs": true,
+    "maxNodeModuleJsDepth": 0,
     "allowJs": true,
     "noEmit": true,
     "strict": false,
@@ -12,6 +13,7 @@
     "resolveJsonModule": true
   },
   "include": [
+    "src/**/*.d.ts",
     "src/**/*.js",
     "src/**/*.jsx"
   ],

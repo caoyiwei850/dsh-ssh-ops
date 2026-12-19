@@ -111,6 +111,7 @@ function normalizeEntry(raw) {
   if (typeof raw.color !== "string" || !HEX6.test(raw.color)) return undefined;
   if (typeof raw.text !== "string" || raw.text.length > MAX_SCHEME_TEXT) return undefined;
   if (CONTROL_CHARS.test(raw.text)) return undefined;
+  /** @type {{id: string, color: string, enabled: boolean, text: string, mode: string, caseSensitive: boolean, name?: string}} */
   const entry = {
     id,
     color: raw.color.toLowerCase(),
@@ -306,6 +307,7 @@ export function compileScheme(entries) {
   // Keep the independently designed token priority: quoted strings precede
   // commands, and commands precede paths. User patterns take priority.
   const autoRules = HIGHLIGHT_RULES.filter((rule) => automaticIds.has(rule.color));
+  /** @type {Array<typeof customRules[number] | typeof autoRules[number] | {id: "context", context: string[]}>} */
   const rules = [...customRules, ...autoRules];
 
   // context 项仅在 command/prompt/string 默认启用时产生

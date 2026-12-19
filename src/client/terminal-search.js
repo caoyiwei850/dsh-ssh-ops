@@ -93,7 +93,7 @@ export const SEARCH_FIND_OPTIONS_PLAIN = Object.freeze({ incremental: true });
  * first refusal retries without decorations and reports that it did.
  * @param search - the SearchAddon (or a test double).
  * @param text - the query.
- * @param options - `{ backwards, warn }`.
+ * @param {{backwards?: boolean, warn?: (message: string, error: unknown) => void}} [options] - `{ backwards, warn }`.
  * @returns `{ ok, decorated }` — whether a match was found, and whether
  *   highlights were drawn.
  */

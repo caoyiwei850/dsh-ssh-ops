@@ -45,7 +45,7 @@ import {
 } from "./service/domains.js";
 export { proxyDialTarget } from "./service/shared.js";
 import { applyMixins } from "./service/mixin.js";
-import { RemoteWorkspaceMethods } from "./service/workspace.js";
+import { RemoteWorkspaceMethods, remoteWorkspacePromptOrder } from "./service/workspace.js";
 import { ConnectionMethods } from "./service/connection.js";
 import { ResourceMethods } from "./service/resources.js";
 import { SettingsMethods } from "./service/settings.js";
@@ -66,7 +66,7 @@ export { profileDomainSpec, credentialDomainSpec, dbProfileDomainSpec, knownHost
  * SshOpsService: one cordis service (and Typert Remote) that owns all SSH
  * connections and their PTY shell sessions for the web profile.
  */
-export default class SshOpsService extends TypertRemoteService {
+export class SshOpsService extends TypertRemoteService {
   /** Host-owned profiles and secrets never cross the agent tool boundary. */
   static inject = ["tools", "storageDomain", "credentials"];
 
@@ -144,6 +144,10 @@ export default class SshOpsService extends TypertRemoteService {
   remoteWorkspaceTable = null;
   remoteWorkspaces = null;
 
+  /**
+   * @param ctx
+   * @param {Record<string, unknown> & {sftpOperationTimeoutMs?: number}} [config]
+   */
   constructor(ctx, config = {}) {
     super(ctx, "sshOps");
     this.config = {
@@ -266,9 +270,11 @@ export default class SshOpsService extends TypertRemoteService {
     // only for a bound workspace, so an ordinary local workspace keeps the
     // system prompt it always had (issue #38).
     this.ctx.inject(["systemPrompt"], (promptCtx) => {
-      promptCtx.effect(() => promptCtx.systemPrompt.context({
+      // Newer DSH hosts also support the required and interpolate flags.
+      /** @type {import("@deepseek-ai/dsh-system-prompt").PromptContext & {required: boolean, interpolate: boolean}} */
+      const contribution = {
         name: "ssh-ops:remote-workspace",
-        order: promptCtx.systemPrompt.getContextOrder("WORKING_DIRECTORY") + 1,
+        order: remoteWorkspacePromptOrder(promptCtx.systemPrompt),
         required: false,
         interpolate: false,
         text: (context) => {
@@ -278,7 +284,8 @@ export default class SshOpsService extends TypertRemoteService {
             return "";
           }
         }
-      }), "ssh-ops: remote workspace prompt");
+      };
+      promptCtx.effect(() => promptCtx.systemPrompt.context(contribution), "ssh-ops: remote workspace prompt");
     });
   }
 
@@ -439,3 +446,5 @@ applyMixins(SshOpsService, [
   TunnelMethods,
   SessionLogMethods
 ]);
+
+export default SshOpsService;

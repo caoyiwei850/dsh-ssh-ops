@@ -9,6 +9,7 @@ import { PatternTags } from "./PatternTags.jsx";
 import { dropSlot, dropIndex, previewShifts, insertionOffset } from "./drag-order.js";
 import { DEFAULT_PREVIEW_TEXT } from "./preview-text.js";
 const button = { padding: "5px 8px", borderRadius: 5, cursor: "pointer", fontSize: 12, color: "inherit", background: "transparent", border: "1px solid var(--dsh-ssh-ops-border, #3a414b)" };
+/** @satisfies {React.CSSProperties} */
 const field = { boxSizing: "border-box", minWidth: 0, padding: "6px 8px", borderRadius: 5, fontSize: 12, color: "inherit",
   background: "var(--dsh-ssh-ops-input, #101418)", border: "1px solid var(--dsh-ssh-ops-border, #3a414b)" };
 const DRAG_THRESHOLD = 6;
@@ -131,6 +132,7 @@ function SchemeEntry({ entry, label, onChange, onDelete, dragging, onHandlePoint
   React.useEffect(() => setHex(entry.color), [entry.color]);
   // Every control in the first row shares the same box height so the row reads
   // as one strip instead of four differently sized widgets.
+  /** @satisfies {React.CSSProperties} */
   const control = { height: 30, boxSizing: "border-box" };
   const caseHint = entry.caseSensitive ? t("区分大小写：已开启") : t("区分大小写：已关闭");
   return <div ref={rowRef} className="dsh-scheme-row" data-scheme-id={entry.id} data-drag-source={dragging ? "true" : undefined}
@@ -358,7 +360,7 @@ export function TerminalDisplaySettings() {
     state.ghost = ghost;
   };
   const detachDrag = () => {
-    window.removeEventListener("pointermove", onPointerMove, { passive: false });
+    window.removeEventListener("pointermove", onPointerMove);
     window.removeEventListener("pointerup", onPointerUp);
     window.removeEventListener("pointercancel", onPointerCancel);
     window.removeEventListener("keydown", onDragKey, true);

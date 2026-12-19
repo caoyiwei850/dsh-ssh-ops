@@ -12,6 +12,7 @@
  */
 import * as React from "react";
 
+/** @param {{size?: number, className?: string, color?: string}} props */
 export function IconRobot16({ size = 13, className }) {
   return (
     <svg

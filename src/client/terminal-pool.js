@@ -27,11 +27,11 @@
 
 /**
  * @param {object} options
- * @param {() => { term: object, fit: object }} options.create builds one terminal + fit addon pair
+ * @param {() => { term: object, fit: object, search?: object }} options.create builds one terminal + fit addon pair
  * @param {number} [options.max] pooled entries kept before LRU eviction (default 8)
  * @returns {{
  *   acquire: (sessionId: string, owner: object) => {
- *     term: object, fit: object, reused: boolean, pooled: boolean,
+ *     term: object, fit: object, search?: object, reused: boolean, pooled: boolean,
  *     offset: number | undefined,
  *     consume: (text: string, startOffset?: number, offset?: number) => string
  *   },

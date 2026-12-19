@@ -21,6 +21,7 @@ export function RefreshIcon() {
 }
 
 
+/** @param {{label: React.ReactNode, hint?: React.ReactNode, children: React.ReactNode, style?: React.CSSProperties}} props */
 export function Field({ label, hint, children, style }) {
   return <label style={{ ...styles.field, ...style }}><span>{label}</span>{hint && <small style={styles.hint}>{hint}</small>}{children}</label>;
 }
@@ -40,6 +41,7 @@ export function ShieldIcon({ trusted }) {
 }
 
 export function ActionIcon({ kind }) {
+  /** @satisfies {React.SVGProps<SVGSVGElement>} */
   const common = { width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true };
   if (kind === "connect") return <svg {...common}><path d="M9 15 15 9" /><path d="M10 6h8v8" /><path d="M19 14v3a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h3" /></svg>;
   if (kind === "disconnect") return <svg {...common}><path d="M8 8 16 16M16 8l-8 8" /><path d="M19 14v3a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h3" /></svg>;

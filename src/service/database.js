@@ -17,8 +17,8 @@ export class DatabaseMethods {
     return this.dbOps.connect(request);
   }
 
-  async dbListConnections(request) {
-    return this.dbOps.list(request);
+  async dbListConnections(_request) {
+    return this.dbOps.list();
   }
 
   async dbQuery(request) {

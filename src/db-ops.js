@@ -100,6 +100,8 @@ export const DB_DEADLINES = Object.freeze({
  * work reaches quiescence and pool slots are reclaimed. Both handlers are
  * attached up front, so a late-settling driver promise can never surface as
  * an unhandled rejection.
+ * @param {PromiseLike<unknown>} work
+ * @param {{signal?: AbortSignal, timeoutMs: number, label: string, onLose?: (error: Error) => void}} options
  */
 function raceDeadline(work, { signal, timeoutMs, label, onLose }) {
   return new Promise((resolve, reject) => {
@@ -312,8 +314,9 @@ export function serializeDbValue(value) {
 
 // ── DbOpsManager ────────────────────────────────────────────────────────────
 
+/** @typedef {{signal?: AbortSignal, label?: string, timeoutMs?: number}} CheckoutOptions */
 export class DbOpsManager {
-  /** @param {import("./index.js").default} sshOpsService */
+  /** @param {Pick<import("./index.js").default, "connections" | "sftpWriteFile">} sshOpsService */
   constructor(sshOpsService, maxDbRows = 200) {
     this.sshOpsService = sshOpsService;
     this.maxDbRows = maxDbRows;
@@ -359,7 +362,7 @@ export class DbOpsManager {
         // Post-listen errors (EMFILE on accept storms etc.) must still land on
         // a listener: an 'error' with zero listeners crashes the DSH process.
         server.on("error", () => {});
-        const { port } = server.address();
+        const { port } = /** @type {net.AddressInfo} */ (server.address());
         resolve({ server, port });
       });
     });
@@ -549,7 +552,9 @@ export class DbOpsManager {
   }
 
   warn(...args) {
-    try { this.sshOpsService?.ctx?.logger?.warn?.(...args); } catch {}
+    // A logger is optional on the host adapter (including test doubles).
+    const host = /** @type {{ctx?: {logger?: {warn?: (...args: unknown[]) => void}}}} */ (this.sshOpsService);
+    try { host?.ctx?.logger?.warn?.(...args); } catch {}
     // ctx.logger is not wired in the DSH host; console output is what reaches
     // ~/.dsh/web.log, so a transport loss must not stay fully silent there.
     try { console.warn("[dsh-ssh-ops] db transport lost:", ...args); } catch {}
@@ -562,6 +567,9 @@ export class DbOpsManager {
   }
 
   // ── bounded driver primitives (half-open transport self-healing) ──────────
+
+  /** @type {Partial<Record<keyof typeof DB_DEADLINES, number>>} */
+  deadlines;
 
   /** Deadline lookup; `this.deadlines` is an instance override used by tests. */
   dl(key) {
@@ -598,6 +606,8 @@ export class DbOpsManager {
    * connectionTimeoutMillis pg-pool queues waiters forever; a late-arriving
    * client after we gave up is destroyed on arrival (release(err)) so it can
    * neither leak a slot nor hand a suspect connection to the next caller.
+   * @param record
+   * @param {CheckoutOptions} [options]
    */
   async pgCheckout(record, { signal, label, timeoutMs } = {}) {
     const checkout = record.client.connect();
@@ -619,6 +629,8 @@ export class DbOpsManager {
    * Pools created before this change (and test doubles) may expose only
    * query(), which manages its own pooled connection internally — then there
    * is no slot to hand back and the statement itself is the unit of work.
+   * @param record
+   * @param {CheckoutOptions} [options]
    */
   async mysqlCheckout(record, { signal, label, timeoutMs } = {}) {
     if (typeof record.client.getConnection !== "function") {
@@ -759,6 +771,7 @@ export class DbOpsManager {
     try {
       await ping();
     } catch (error) {
+      /** @type {Error & {transportDead?: boolean}} */
       const wrapped = new Error(`pooled connection idle over ${DB_PING_AFTER_IDLE_MS / 1000}s no longer responds to a liveness ping (${error.message})`);
       wrapped.transportDead = true;
       throw wrapped;
@@ -1116,7 +1129,7 @@ export class DbOpsManager {
       const backup = [];
       let partial = false;
       const listed = await this.listTables({ dbConnectionId: record.id, signal: request.signal }).catch(() => ({ ok: false, error: { message: "listTables failed" } }));
-      if (listed.ok) {
+      if ("value" in listed && listed.ok) {
         const tables = listed.value.tables;
         if (tables.length > BACKUP_TABLE_CAP) partial = true;
         for (const table of tables.slice(0, BACKUP_TABLE_CAP)) {
@@ -1189,7 +1202,7 @@ export class DbOpsManager {
         path: record.config.sshConnectionId ? `/tmp/${backupFileNameStem(record, table)}.csv` : undefined,
         signal
       });
-      if (!exported.ok) { entry.error = exported.error.message; return entry; }
+      if ("error" in exported) { entry.error = exported.error.message; return entry; }
       entry.bytes = exported.value.bytes;
       entry.truncated = exported.value.truncated;
       if (exported.value.path) {
@@ -1236,7 +1249,7 @@ export class DbOpsManager {
   async quarantineRename(record, identifier, signal) {
     const bare = identifier.split(".").pop();
     const listed = await this.listTables({ dbConnectionId: record.id, signal }).catch(() => ({ ok: false, error: { message: "listTables failed" } }));
-    if (!listed.ok) return { ok: false, error: listed.error.message };
+    if ("error" in listed) return { ok: false, error: listed.error.message };
     const names = listed.value.tables;
     if (!names.includes(bare)) return { ok: true, renamedTo: null };
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
@@ -1635,6 +1648,7 @@ export class DbOpsManager {
     const bindings = request.params ?? [];
     const signal = request.signal ?? tx.handle.signal;
     try {
+      /** @type {{affectedRows: number, rowCount: number, truncated: boolean, rows: unknown[], insertId?: number|string}} */
       let value;
       if (tx.handle.kind === "mysql") {
         const [r] = await raceDeadline(tx.handle.conn.query(statement, bindings), {

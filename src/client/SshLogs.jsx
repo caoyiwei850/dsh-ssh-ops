@@ -363,6 +363,7 @@ export function SshLogs({ api }) {
   );
 }
 
+/** @satisfies {Record<string, import("react").CSSProperties>} */
 const styles = {
   root: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, gap: 6 },
   toolbar: { display: "flex", alignItems: "center", gap: 8, flex: "none" },

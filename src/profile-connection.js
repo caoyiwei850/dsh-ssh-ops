@@ -28,6 +28,12 @@ export function sameProxy(a, b) {
     && (left.username ?? "") === (right.username ?? "");
 }
 
+/**
+ * @template {{id?: string, profileId?: string, closing?: boolean, connecting?: boolean, dead?: boolean}} T
+ * @param {T[]} connections
+ * @param {string} profileId
+ * @param {{ reuseExisting?: boolean, hasProxyJumpOverride?: boolean, target?: object, lookup?: (id: string) => object }} [options]
+ */
 export function findReusableProfileConnection(connections, profileId, { reuseExisting = false, hasProxyJumpOverride = false, target, lookup } = {}) {
   if (!reuseExisting || hasProxyJumpOverride) return null;
   return connections.find((connection) => (

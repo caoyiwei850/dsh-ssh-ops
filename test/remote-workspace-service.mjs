@@ -296,3 +296,12 @@ function withDirectory(service, fallback) {
 }
 
 console.log("remote workspace service: panel RPCs, path resolution and connection gating passed");
+
+// Both old and new DSH prompt registries require a finite placement.
+{
+  const { remoteWorkspacePromptOrder } = await import("../src/service/workspace.js");
+  const order = (orders) => remoteWorkspacePromptOrder({ getContextOrder: (key) => orders[key] });
+  assert.equal(order({ WORKING_DIRECTORY: 81, SANDBOX_POLICY: 110 }), 82);
+  assert.equal(order({ SANDBOX_POLICY: 110 }), 109);
+  assert.equal(order({}), 100);
+}

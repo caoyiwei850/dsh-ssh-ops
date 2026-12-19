@@ -719,7 +719,7 @@ export class SftpMethods {
       const entries = [];
       const walk = async (dir) => {
         for (const entry of await fsReaddir(dir, { withFileTypes: true })) {
-          const full = joinPath(dir, entry.filename ?? entry.name);
+          const full = joinPath(dir, entry.name);
           if (entry.isDirectory()) {
             await walk(full);
           } else if (entry.isFile()) {

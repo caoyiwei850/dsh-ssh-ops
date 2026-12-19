@@ -160,6 +160,7 @@ export function ResourceWorkspaces({ api, profileId, projectPath }) {
   );
 }
 
+/** @satisfies {Record<string, import("react").CSSProperties>} */
 const styles = {
   box: {
     display: "flex", flexDirection: "column", gap: 6, padding: 10, borderRadius: 8,

@@ -59,6 +59,7 @@ export const CATEGORY_LABELS = Object.freeze({
 // drift apart. Order matters only for the reason shown; the custom tier scans
 // past released patterns either way.
 // i18n-identifier-start (display strings here are i18n keys, passed through t() at the call site)
+/** @type {Array<[RegExp, string, string]>} */
 const IRREVERSIBLE_BLOCK_LIST = [
   [/(?:^|\s)(?:rm|unlink|shred|rmdir)\b/i, "delete-files", CATEGORY_DELETE_FILES],
   // Deny-list evasion is a real, observed failure mode: an agent whose `rm`
@@ -144,6 +145,8 @@ function blocked(category, categoryKey) {
  * operator), custom (patterns whose key is in `allow` are released), allowAll
  * (the deny-list stands down entirely — the operator explicitly took the
  * irreversible-delete risk on this connection).
+ * @param {string} command
+ * @param {{mode: string, allow?: readonly string[], exact?: readonly string[]}} [policy]
  */
 export function assessShellCommand(command, policy = STANDARD_POLICY) {
   if (typeof command !== "string") return blocked(t("命令不是文本"), null);

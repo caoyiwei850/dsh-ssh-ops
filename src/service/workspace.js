@@ -22,6 +22,18 @@ import {
 import { toolConversationId } from "../tools/conversation.js";
 import { t } from "../i18n/core.js";
 
+/**
+ * Older prompt registries lack WORKING_DIRECTORY and reject non-finite orders.
+ * Position the note just before the sandbox policy on those hosts.
+ * @param {{getContextOrder(name: string): number | undefined}} registry
+ */
+export function remoteWorkspacePromptOrder(registry) {
+  const directory = registry.getContextOrder("WORKING_DIRECTORY");
+  if (Number.isFinite(directory)) return directory + 1;
+  const sandbox = registry.getContextOrder("SANDBOX_POLICY");
+  return Number.isFinite(sandbox) ? sandbox - 1 : 100;
+}
+
 export class RemoteWorkspaceMethods {
   // ── Remote workspaces (issue #38) ──────────────────────────────────────────
 
@@ -153,7 +165,7 @@ export class RemoteWorkspaceMethods {
    * root, so `.` means the same place on both sides.
    * @param {{connectionId?: string, path: string}} request - tool arguments.
    * @param {object|undefined} exec - tool execution context.
-   * @returns {Promise<{connectionId: string|undefined, path: string, bound: boolean}>} resolved target.
+   * @returns {Promise<{connectionId: string|undefined, path: string, bound: boolean, workspaceRoot?: string}>} resolved target.
    * @throws {RemoteWorkspacePathError} on an escape or an offline binding.
    */
   async resolveRemoteToolPath(request, exec) {

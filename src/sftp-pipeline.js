@@ -4,7 +4,15 @@ const CHUNK_BYTES = 32 * 1024;
 const WINDOW = 64;
 const IDLE_MS = 30000;
 
-/** Write bounded, independent blocks. Report only a contiguous acknowledged prefix. */
+/**
+ * Write bounded, independent blocks. Report only a contiguous acknowledged prefix.
+ * @param sftp
+ * @param {string} localPath
+ * @param {string} remotePath
+ * @param {{signal?: AbortSignal, onProgress?: (sent: number, size: number) => void,
+ *   start?: number, chunkBytes?: number, window?: number, idleMs?: number,
+ *   scheduleWrite?: (write: () => Promise<void>) => Promise<void>}} [options]
+ */
 export async function uploadPipeline(sftp, localPath, remotePath, { signal, onProgress, start = 0, chunkBytes = CHUNK_BYTES, window = WINDOW, idleMs = IDLE_MS, scheduleWrite = (write) => write() } = {}) {
   const local = await open(localPath, "r");
   let remote;

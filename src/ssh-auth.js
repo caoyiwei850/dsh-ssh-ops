@@ -57,6 +57,8 @@ export function createAuthTracker() {
  * order: each restart means one more factor has been accepted, so the walk
  * terminates in at most (factors × methods) steps and the second factor
  * actually gets offered instead of exhausting the list after the first.
+ * @param {ReturnType<typeof createAuthTracker>} tracker
+ * @param {{hasPassword: boolean, hasPrivateKey: boolean, hasAgent?: boolean, tryKeyboard: boolean}} options
  */
 export function makeAuthHandler(tracker, { hasPassword, hasPrivateKey, hasAgent, tryKeyboard }) {
   const available = AUTH_METHOD_ORDER.filter((method) => {
@@ -94,6 +96,8 @@ export function makeAuthHandler(tracker, { hasPassword, hasPrivateKey, hasAgent,
   };
 }
 
+/** @typedef {Error & {code?: number|string, level?: string}} SshClientError */
+
 /** Errors meaning the transport itself died mid-handshake. */
 const TRANSPORT_CUT_RE = /connection closed before handshake|Connection lost before handshake|keepalive timeout|ECONNRESET|EPIPE|read ECONNRESET/i;
 
@@ -105,9 +109,10 @@ const AUTH_REJECTED_RE = /All configured authentication methods failed/;
  * is the device's own description text and whose numeric `code` is the RFC
  * 4253 §11.1 disconnect reason (ssh2 sets no `level` on it). Node system
  * errors carry STRING codes, so an integer in 1..15 is unambiguous.
+ * @param {SshClientError} error
  */
 export function isServerDisconnect(error) {
-  return error instanceof Error && Number.isInteger(error.code) && error.code >= 1 && error.code <= 15;
+  return error instanceof Error && typeof error.code === "number" && Number.isInteger(error.code) && error.code >= 1 && error.code <= 15;
 }
 
 /** RFC 4253 §11.1 reason names, for the diagnosis message line. */
@@ -195,6 +200,10 @@ function keyParseDiagnosis(message) {
  * response or a keyboard-interactive prompt), otherwise this is an ordinary
  * network failure, not an auth downgrade trigger.
  */
+/**
+ * @param {ReturnType<typeof createAuthTracker>} tracker
+ * @param {SshClientError} error
+ */
 export function wasAuthCut(tracker, error) {
   if (!tracker) return false;
   const authStarted = tracker.sawFailure || tracker.kbdSeen || tracker.attempts.length > 1;
@@ -209,7 +218,7 @@ export function wasAuthCut(tracker, error) {
 }
 
 /** Hints for an auth rejection, from what was attempted and what the server allows. */
-function authHints(tracker, { hasPassword, hasPrivateKey }) {
+function authHints(tracker, { hasPassword = false, hasPrivateKey = false }) {
   const hints = [];
   const tried = tracker?.attempts ?? [];
   if (tried.includes("password")) hints.push("the password may be wrong, or this account is not allowed to log in with a password");
@@ -248,6 +257,9 @@ const PROTOCOL_HINTS = [
  * Turn a connect failure into a structured diagnosis. Never throws; unknown
  * errors fall through to a pass-through verdict so the caller always has a
  * message.
+ * @param {SshClientError} error
+ * @param {ReturnType<typeof createAuthTracker>} tracker
+ * @param {{hasPassword?: boolean, hasPrivateKey?: boolean}} [creds]
  */
 export function classifyConnectFailure(error, tracker, creds = {}) {
   if (!(error instanceof Error)) {

@@ -9,7 +9,7 @@
  */
 export function activateSidebarWhenAvailable(ctx, {
   registerSidebar,
-  onSidebarError = () => {}
+  onSidebarError = (_error) => {}
 }) {
   let sidebarDispose;
 

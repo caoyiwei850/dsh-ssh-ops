@@ -72,7 +72,7 @@ export class ExecMethods {
     }, timeoutMs);
     try {
       await new Promise((resolve) => {
-        settle = resolve;
+        settle = () => resolve(undefined);
         stream.on("data", (chunk) => {
           const result = appendCapped(state.stdout, chunk.toString("utf8"), this.config.maxCommandOutputBytes);
           state.stdout = result.text;
