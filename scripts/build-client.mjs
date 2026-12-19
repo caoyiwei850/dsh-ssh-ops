@@ -30,6 +30,12 @@ await build({
   target: "es2022",
   bundle: true,
   sourcemap: false,
+  // Whitespace + syntax minification cuts ~22% of the browser parse payload
+  // (1.9 MB -> 1.5 MB). Identifiers are deliberately NOT mangled: releases
+  // ship without source maps, so readable names in user-reported stack
+  // traces are worth the extra ~250 KB.
+  minifyWhitespace: true,
+  minifySyntax: true,
   define: { __DSH_SSH_OPS_VERSION__: JSON.stringify(manifest.version), __DSH_HIGHLIGHT_WORKER_SOURCE__: JSON.stringify(worker.outputFiles[0].text) },
   // xterm/zod are inlined; react stays external (resolved by the host page
   // through the ModuleLoader seed table).

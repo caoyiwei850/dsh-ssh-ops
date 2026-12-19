@@ -46,7 +46,7 @@
 | `pg-cursor` | 2.22.0 | 直接依赖 | MIT |
 | `redis` | 4.7.1 | 直接依赖 | MIT |
 | `ssh2` | 1.17.0 | 直接依赖 | MIT |
-| `zod` | 4.4.3 | 直接依赖 | MIT |
+| `zod` | 4.4.3 | 开发依赖（构建期内联进 bundle） | MIT |
 | `@deepseek-ai/cordis` | 4.0.2 | 开发依赖 | MIT |
 | `@deepseek-ai/dsh-credentials` | 0.1.2-rc.1 | 开发依赖 | MIT |
 | `@deepseek-ai/dsh-storage-domain` | 0.1.2-rc.1 | 开发依赖 | MIT |
@@ -266,7 +266,7 @@
 | `node_modules/xtend` | 4.0.2 | MIT | 运行 |
 | `node_modules/yallist` | 4.0.0 | ISC | 运行 |
 | `node_modules/yocto-queue` | 0.1.0 | MIT | 开发 |
-| `node_modules/zod` | 4.4.3 | MIT | 运行 |
+| `node_modules/zod` | 4.4.3 | MIT | 开发（内联） |
 
 ## 后续维护
 

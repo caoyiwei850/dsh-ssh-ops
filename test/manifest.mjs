@@ -19,6 +19,10 @@ assert.ok(manifest.devDependencies?.["@xterm/addon-search"], "xterm search addon
 assert.ok(manifest.dependencies?.["@types/node"], "mysql2's required peer must resolve inside the Desktop generation");
 assert.equal(manifest.dependencies?.mongodb, undefined, "MongoDB's tr46 dependency must not enter the Desktop runtime closure");
 assert.ok(manifest.devDependencies?.mongodb, "MongoDB remains available to the host build");
+// zod is inlined into both the host and client bundles by esbuild, so it has
+// no business in the user's runtime install closure.
+assert.equal(manifest.dependencies?.zod, undefined, "bundled zod must not enter the Desktop runtime closure");
+assert.ok(manifest.devDependencies?.zod, "zod remains available to the host and client builds");
 
 assert.ok(manifest.dsh?.bundle?.patch, "dsh.bundle.patch must declare the cordis patch layer (rc.1 loader requirement)");
 assert.equal(manifest.dsh?.client?.platform, "web", "dsh.client.platform=web is what makes the web loader compose the client bundle");
