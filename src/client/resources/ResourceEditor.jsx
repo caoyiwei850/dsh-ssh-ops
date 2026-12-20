@@ -286,4 +286,3 @@ export function ResourceEditor({ initial, groups, profiles, sharedCredentials = 
     </div>
   );
 }
-

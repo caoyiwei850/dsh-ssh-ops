@@ -11,7 +11,7 @@
 [![dsh.so install · dsh 0.2.2-rc.1](https://cdn.dsh.so/badge/install/dsh-ssh-ops@0.2.2-rc.1.svg)](https://www.dsh.so/artifact/dsh-ssh-ops/?ref=badge-install)
 [![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/caoyiwei850/dsh-ssh-ops)
 
-> **v0.4.17 (unreleased)** adds SOCKS5 and HTTP CONNECT proxies, improves OpenSSH imports and reconnection, and reduces the client bundle size. See the [changelog](CHANGELOG.md).
+> **v0.4.17** adds SOCKS5 and HTTP CONNECT proxies, improves OpenSSH imports and reconnection, and reduces the client bundle size. See the [changelog](CHANGELOG.md).
 
 > **v0.4.16** adds per-conversation SSH target pinning, connection diagnostics, and a unified file transfer menu. See the [release notes](https://github.com/caoyiwei850/dsh-ssh-ops/releases/tag/v0.4.16).
 
