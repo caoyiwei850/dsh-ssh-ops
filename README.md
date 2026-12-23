@@ -4,6 +4,8 @@
 
 # DSH SSH Ops
 
+> **Antigravity 版本**：如果你使用 Google Antigravity，请移步独立原生插件仓库 [caoyiwei850/agy-ssh-ops](https://github.com/caoyiwei850/agy-ssh-ops)。
+
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![DSH](https://img.shields.io/badge/DeepSeek%20Harness-plugin-blue)
 ![version](https://img.shields.io/badge/version-0.4.17-blue)
