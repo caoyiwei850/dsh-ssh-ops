@@ -58,6 +58,43 @@ assert.equal(normalizeLanguage(null), DEFAULT_LANGUAGE);
   const translated = t("约 42 行");
   assert.equal(translated, "~ 42 rows", "interpolated values ride into the English form");
   assert.equal(t("删除所选（3）"), "Delete selected (3)", "full-width parentheses patterns match too");
+  // Template keys keep their source escapes (`\n`, `\``, `\x1b`), while t()
+  // receives the cooked text at runtime: multiline and code-fence messages
+  // must translate, and captured values must not be unescaped themselves.
+  const approval = t(
+    "AI 请求在 10.0.0.5 上执行危险命令，已被执行策略（Standard）拦截：\n" +
+    "rm -rf /tmp/example\n" +
+    "风险类别：Delete files or directories\n" +
+    "批准=本次执行；拒绝=命令不会运行。"
+  );
+  assert.equal(
+    approval,
+    "The AI asks to run a dangerous command on 10.0.0.5, blocked by the execution policy (Standard):\n" +
+    "rm -rf /tmp/example\n" +
+    "Risk category: Delete files or directories\n" +
+    "Approve = run it once; reject = the command will not run.",
+    "multiline template escapes match runtime text"
+  );
+  const escapedValue = t(
+    "AI 请求在 h 上执行危险命令，已被执行策略（Standard）拦截：\n" +
+    "printf 'a\\nb'\n" +
+    "风险类别：X\n" +
+    "批准=本次执行；拒绝=命令不会运行。"
+  );
+  assert.ok(escapedValue.includes("printf 'a\\nb'"), "captured values keep literal backslash sequences");
+  const blockedSql = t(
+    "⚠️ 已拦截：policy\nSQL 未执行，请在数据库面板 SQL 编辑器粘贴执行：\n" +
+    "```sql\nDROP TABLE example\n```\n" +
+    "请勿重试/绕行，由人工执行。"
+  );
+  assert.ok(blockedSql.startsWith("⚠️ Blocked: policy\n"), "newline escapes match runtime text");
+  assert.ok(blockedSql.includes("```sql\nDROP TABLE example\n```"), "escaped backticks match runtime backticks");
+  const terminalGone = t("\r\n\u001b[31m[终端会话已失效：DSH 服务已重启或该连接已关闭。请到 设置 → SSH 资源 重新连接]\u001b[0m\r\n");
+  assert.equal(
+    terminalGone,
+    "\r\n\u001b[31m[Terminal session is no longer valid: the DSH service restarted or the connection was closed. Reconnect from Settings → SSH Resources]\u001b[0m\r\n",
+    "exact entries with raw control escapes match runtime text"
+  );
   setLanguage("zh");
 }
 
