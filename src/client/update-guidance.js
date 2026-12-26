@@ -11,7 +11,8 @@ export function installationKind(bundle) {
 export async function inspectInstallation(manager) {
   if (typeof manager?.listBundles !== "function") return "unknown";
   try {
-    const bundles = await manager.listBundles();
+    const result = await manager.listBundles();
+    const bundles = result?.ok === true ? result.value : result;
     return installationKind(Array.isArray(bundles) ? bundles.find((item) => item.name === "dsh-ssh-ops" && item.installed) : undefined);
   } catch {
     return "unknown";

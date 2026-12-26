@@ -13,7 +13,6 @@ function AppearanceDialog({ onClose }) {
     return () => { if (dialog.open) dialog.close(); };
   }, []);
   return <dialog ref={ref} aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); close(); }}
-    onClick={(event) => { if (event.target === event.currentTarget) close(); }}
     style={{ padding: 0, width: "min(1120px, calc(100vw - 32px))", maxWidth: "calc(100vw - 24px)", maxHeight: "min(840px, calc(100vh - 24px))",
       border: "1px solid var(--dsh-ssh-ops-border, #3a414b)", borderRadius: 10, color: "var(--dsh-ssh-ops-text, #d7dbe2)",
       background: "var(--dsh-ssh-ops-surface, #161b21)", boxShadow: "0 12px 40px rgba(0,0,0,.22)", overflow: "hidden" }}>

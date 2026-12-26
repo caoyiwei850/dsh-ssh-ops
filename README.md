@@ -8,10 +8,12 @@
 
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![DSH](https://img.shields.io/badge/DeepSeek%20Harness-plugin-blue)
-![version](https://img.shields.io/badge/version-0.4.17-blue)
+![version](https://img.shields.io/badge/version-0.4.18-blue)
 [![dsh.so risk](https://www.dsh.so/badge/dsh-ssh-ops.svg)](https://www.dsh.so/artifact/dsh-ssh-ops/)
 [![dsh.so install · dsh 0.2.2-rc.1](https://cdn.dsh.so/badge/install/dsh-ssh-ops@0.2.2-rc.1.svg)](https://www.dsh.so/artifact/dsh-ssh-ops/?ref=badge-install)
 [![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/caoyiwei850/dsh-ssh-ops)
+
+> **v0.4.18** 修复 SSH 长命令无法停止、弹窗误关闭和英文审批提示异常，适配新版 DSH 工作区。详见[更新日志](CHANGELOG.md)。
 
 > **v0.4.17** 新增 SOCKS5 和 HTTP CONNECT 代理支持，改进 OpenSSH 配置导入和断线重连，缩小客户端体积。详见[更新日志](CHANGELOG.md)。
 
@@ -126,7 +128,7 @@ Agent 命中上述黑名单时不会被静默拒绝：整个工具调用会在�
 ### 从 GitHub 安装
 
 ```bash
-dsh plugin --profile web add github:caoyiwei850/dsh-ssh-ops#v0.4.17
+dsh plugin --profile web add github:caoyiwei850/dsh-ssh-ops#v0.4.18
 ```
 
 git 渠道装的是源码，安装期由 `prepare` 钩子自动执行 `npm run build` 生成入口 `lib/`，无需手动构建。**注意：pnpm ≥ 10 默认拦截依赖包的构建脚本**——若重启后 SSH 标签未出现，按 [INSTALL.md](INSTALL.md) 第 3 步检查 `node_modules/dsh-ssh-ops/lib/`：缺失说明构建被拦，进入该包目录执行 `npm install && npm run build`（或在该 profile 的 pnpm 配置 `onlyBuiltDependencies` 中放行 `dsh-ssh-ops`）后重启即可。
@@ -141,14 +143,14 @@ dsh web
 
 ### 从发布压缩包安装
 
-从 [GitHub Releases](https://github.com/caoyiwei850/dsh-ssh-ops/releases/tag/v0.4.17) 下载 `dsh-ssh-ops-0.4.17.tgz` 后：
+从 [GitHub Releases](https://github.com/caoyiwei850/dsh-ssh-ops/releases/tag/v0.4.18) 下载 `dsh-ssh-ops-0.4.18.tgz` 后：
 
 ```bash
-dsh plugin --profile web add /path/to/dsh-ssh-ops-0.4.17.tgz
+dsh plugin --profile web add /path/to/dsh-ssh-ops-0.4.18.tgz
 dsh web
 ```
 
-`dsh-ssh-ops-0.4.17.zip` 适用于离线审阅或二次开发；解压后在目录中执行 `npm install`（构建自动完成）。
+`dsh-ssh-ops-0.4.18.zip` 适用于离线审阅或二次开发；解压后在目录中执行 `npm install`（构建自动完成）。
 
 ## 使用方式
 
@@ -281,8 +283,8 @@ npm run pack:release
 
 生成物位于 `release/`：
 
-- `dsh-ssh-ops-0.4.17.tgz`：可直接被 DSH 安装。
-- `dsh-ssh-ops-0.4.17.zip`：完整离线源码包。
+- `dsh-ssh-ops-0.4.18.tgz`：可直接被 DSH 安装。
+- `dsh-ssh-ops-0.4.18.zip`：完整离线源码包。
 
 ## 许可
 

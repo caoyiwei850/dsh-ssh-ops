@@ -3,6 +3,7 @@
  * write, disconnect. All of them drive the same connections/sessions the
  * right-side panel shows; `service` is the SshOpsService instance.
  */
+import { SSH_TIMEOUT_WARNING } from "../ssh-cancellation.js";
 import { defineConversationTool, toolConversationId } from "./conversation.js";
 import { assessShellCommand, CATEGORY_DELETE_FILES } from "../safety.js";
 import { parseSimpleDeleteCommand } from "../trash.js";
@@ -197,6 +198,7 @@ export function registerSshSessionTools(ctx, service) {
   }));
 
   ctx.tools.register(defineConversationTool({
+    timeoutMs: 180_000,
     name: "ssh_connect",
     description: "Open an SSH connection in the right-side terminal and make it the default target for later SSH tools.",
     parameters: {
@@ -242,7 +244,8 @@ export function registerSshSessionTools(ctx, service) {
         return [{ type: "text", text: conn.warning ? `${base}\n⚠️ ${conn.warning}` : base }];
       }
     },
-    async execute(args) {
+    async execute(args, exec) {
+      exec?.signal?.throwIfAborted();
       if (service.pinnedTarget?.()) throw new Error(t("请先在 SSH 终端取消此对话的目标固定，再建立其他连接。"));
       const result = await service.connect({
         host: args.host,
@@ -251,13 +254,14 @@ export function registerSshSessionTools(ctx, service) {
         auth: args.auth,
         legacy: args.legacy,
         name: args.name
-      });
+      }, exec?.signal);
       if (!result.ok) throw new Error(`ssh_connect failed: ${result.error.message}`);
       return result.value;
     }
   }));
 
   ctx.tools.register(defineConversationTool({
+    timeoutMs: 180_000,
     name: "ssh_connect_profile",
     description: "Open a saved server by name and make it active in the right-side terminal. Reuses an open connection. Requires AI auto-connect. If disabled, ask the operator to connect. Never fall back to ssh_connect with credentials from chat.",
     parameters: {
@@ -284,21 +288,23 @@ export function registerSshSessionTools(ctx, service) {
         return [{ type: "text", text: value.warning ? `${base}\n⚠️ ${value.warning}` : base }];
       }
     },
-    async execute(args) {
+    async execute(args, exec) {
+      exec?.signal?.throwIfAborted();
       if (service.pinnedTarget?.()) throw new Error(t("请先在 SSH 终端取消此对话的目标固定，再建立其他连接。"));
-      const result = await service.agentConnectProfile({ resource: args.resource });
+      const result = await service.agentConnectProfile({ resource: args.resource }, exec?.signal);
       if (!result.ok) throw new Error(`ssh_connect_profile failed: ${result.error.message}`);
       return result.value;
     }
   }));
 
   ctx.tools.register(defineConversationTool({
+    timeoutMs: 1_860_000,
     name: "ssh_exec",
     description: "Run one non-interactive SSH command. Omit connection_id for the active server, without ssh_list. Use ssh_write for interactive shells, containers or onward SSH. On Linux, starts in the verified CWD of one idle terminal shell, or login CWD if no shell is detected. Busy, ambiguous or inaccessible CWD fails. DSH permissions apply. Destructive commands require operator approval to run once. Never retry or bypass rejection. The terminal also shows the command and output.",
     parameters: {
       connection_id: { type: "string", description: "SSH ID. Default: active connection." },
       command: { type: "string", required: true, description: "The shell command to execute." },
-      timeout_ms: { type: "integer", description: "Timeout in milliseconds, defaults to 30000." }
+      timeout_ms: { type: "integer", description: "Total timeout in milliseconds, defaults to 30000. Prefer short checks for long jobs. Host budget: 31 minutes." }
     },
     output: {
       schema: {
@@ -341,7 +347,7 @@ export function registerSshSessionTools(ctx, service) {
         }
         if (body.length === 0) body = "(no output)";
         if (value.exitCode !== null && value.exitCode !== 0) body += `\n[exit code: ${value.exitCode}]`;
-        if (value.timedOut) body += "\n[command timed out]";
+        if (value.timedOut) body += `\n[${SSH_TIMEOUT_WARNING}]`;
         if (value.truncated) body += "\n[output truncated for safe model context]";
         if (value.redacted) body += "\n[sensitive values redacted]";
         // Where the command ran. First line, so relative-path output always
@@ -359,6 +365,7 @@ export function registerSshSessionTools(ctx, service) {
         timeoutMs: args.timeout_ms ?? 30000,
         // The pre-execute gate records its voucher under the execution id;
         // the inner gate consumes it so an operator-approved command runs.
+        signal: exec?.signal,
         approvalToken: exec?.callId
       });
       if (!result.ok) throw new Error(`ssh_exec failed: ${result.error.message}`);
@@ -405,6 +412,7 @@ export function registerSshSessionTools(ctx, service) {
   }));
 
   ctx.tools.register(defineConversationTool({
+    timeoutMs: 180_000,
     name: "ssh_write",
     description: "Send input to the active or specified SSH terminal, opening it if needed. Use Ctrl-C to interrupt. DSH permissions apply and agent-issued destructive or irreversible commands are blocked.",
     parameters: {
@@ -424,7 +432,8 @@ export function registerSshSessionTools(ctx, service) {
         return [{ type: "text", text: `Sent ${value.written} bytes to the terminal session.` }];
       }
     },
-    async execute(args) {
+    async execute(args, exec) {
+      exec?.signal?.throwIfAborted();
       let input = typeof args.input === "string" ? args.input : String(args.input ?? "");
       // The physical Enter key emits a carriage return (\\r). Send that —
       // not a bare \\n — so the input also submits to programs that put the
@@ -433,7 +442,8 @@ export function registerSshSessionTools(ctx, service) {
       // The input must land in a live terminal session. If the target
       // connection has none open, open one first so "write + enter" actually
       // executes instead of silently writing 0 bytes.
-      const ensure = await service.ensureSessionForWrite(args.connection_id);
+      const ensure = await service.ensureSessionForWrite(args.connection_id, exec?.signal);
+      exec?.signal?.throwIfAborted();
       if (!ensure.ok) throw new Error(`ssh_write failed: ${ensure.error.message}`);
       const result = service.writeCurrentConnection({ connectionId: ensure.connectionId, input });
       if (!result.ok) throw new Error(`ssh_write failed: ${result.error.message}`);

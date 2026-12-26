@@ -4,6 +4,7 @@
  * Methods of SshOpsService, installed onto its prototype by applyMixins()
  * in src/index.js; `this` is always the live service instance.
  */
+import { waitForSsh } from "../ssh-cancellation.js";
 import { matchesRoute, profileProxyPasswordRef } from "../profile-connection.js";
 import { connectThroughProxy, isProxyAuthError, isTransientProxyError, ProxyError } from "../ssh-proxy.js";
 import { randomUUID } from "node:crypto";
@@ -63,14 +64,15 @@ export class ConnectionMethods {
     });
   }
 
-  async connect(request) {
+  async connect(request, signal) {
+    signal?.throwIfAborted();
     let resolvedRequest = request;
     if (request.credentialId !== undefined) {
       try {
         const credential = this.requireCredentialTable().get(request.credentialId);
         if (credential === undefined) return { ok: false, error: fail("no-credential", `SSH credential "${request.credentialId}" does not exist`) };
         const refs = sharedCredentialRefs(request.credentialId);
-        const auth = await this.resolveCredentialAuth(refs, credential.authKind);
+        const auth = await waitForSsh(this.resolveCredentialAuth(refs, credential.authKind), signal);
         if (auth === undefined) return { ok: false, error: fail("credential-missing", `shared credential "${credential.name}" has no saved ${credential.authKind === "password" ? "password" : "private key"}`) };
         resolvedRequest = { ...request, auth };
       } catch (error) { return { ok: false, error: fail("credential-connect-failed", error.message) }; }
@@ -85,17 +87,18 @@ export class ConnectionMethods {
           const profile = this.requireProfileTable().get(profileId);
           if (profile === undefined) return { ok: false, error: fail("no-profile", `jump-host profile "${profileId}" does not exist`) };
           const refs = profile.credentialId ? sharedCredentialRefs(profile.credentialId) : profileCredentialRefs(profileId);
-          const auth = await this.resolveCredentialAuth(refs, profile.authKind);
+          const auth = await waitForSsh(this.resolveCredentialAuth(refs, profile.authKind), signal);
           if (auth === undefined) return { ok: false, error: fail("credential-missing", `jump host "${profile.name}" has no saved credential`) };
           proxyJump.push({ host: profile.host, port: profile.port, username: profile.username, hostKeyMode: profile.hostKeyMode, auth });
         }
-        return await this.connectInternal({ ...resolvedRequest, proxyJump });
+        return await this.connectInternal({ ...resolvedRequest, proxyJump }, undefined, undefined, signal);
       } catch (error) { return { ok: false, error: fail("profile-jump-connect-failed", error.message) }; }
     }
-    return this.connectInternal(resolvedRequest);
+    return this.connectInternal(resolvedRequest, undefined, undefined, signal);
   }
 
-  async connectInternal(request, profileId = undefined, diagnostic) {
+  async connectInternal(request, profileId = undefined, diagnostic, signal) {
+    signal?.throwIfAborted();
     const id = request.name ? `${request.name}-${randomUUID().slice(0, 8)}` : randomUUID();
     const connectConfig = {
       host: request.host,
@@ -186,11 +189,15 @@ export class ConnectionMethods {
     else diagnostic.record = record;
     let connected;
     try {
-      connected = await this.connectClient(record, request.retries ?? CONNECT_RETRIES, diagnostic);
+      connected = await waitForSsh(this.connectClient(record, request.retries ?? CONNECT_RETRIES, diagnostic, signal), signal);
+      signal?.throwIfAborted();
     } catch (error) {
+      record.closing = true;
+      try { record.pendingSocket?.destroy(); } catch {}
       try { record.client?.end(); } catch {}
       for (const hop of record.hops) { try { hop.end(); } catch {} }
       this.connections.delete(id);
+      if (signal?.aborted) return { ok: false, error: fail("connect-cancelled", "SSH connection cancelled") };
       return { ok: false, error: fail("connect-failed", error?.message ?? String(error)) };
     } finally {
       record.connecting = false;
@@ -297,7 +304,7 @@ export class ConnectionMethods {
    * Transient network failures are retried with backoff; authentication
    * failures are not.
    */
-  async connectClient(record, retries = CONNECT_RETRIES, diagnostic) {
+  async connectClient(record, retries = CONNECT_RETRIES, diagnostic, signal) {
     let lastError = null;
     for (let attempt = 0; attempt <= retries; attempt += 1) {
       if (record.closing) {
@@ -374,7 +381,11 @@ export class ConnectionMethods {
       if (record.proxyJump.length > 0) {
         try {
           if (diagnostic) diagnostic.stage = "jump";
-          const chain = await this.connectChain(record.proxyJump, record.connectConfig.host, record.connectConfig.port, { initialSock: sock, diagnostic: diagnostic !== undefined });
+          const chain = await this.connectChain(record.proxyJump, record.connectConfig.host, record.connectConfig.port, { initialSock: sock, diagnostic: diagnostic !== undefined, signal });
+          if (signal?.aborted) {
+            for (const hop of chain.hops) { try { hop.end(); } catch {} }
+            signal.throwIfAborted();
+          }
           diagnostic?.mark("jump");
           // A reconnect used to overwrite this list without closing the old
           // clients, leaking one SSH transport (and now one proxy connection)
@@ -394,7 +405,7 @@ export class ConnectionMethods {
           if (error?.code === "host-key-mismatch" || error?.code === "host-key-unseen" || error?.code === "host-key-error") {
             return { ok: false, error: fail(error.code, error.message) };
           }
-          if (attempt >= retries) break;
+          if (record.closing || attempt >= retries) break;
           await this.sleep(Math.min(2000, 500 * 2 ** attempt));
           continue;
         }
@@ -419,6 +430,10 @@ export class ConnectionMethods {
           await this.sleep(Math.min(2000, 500 * 2 ** attempt));
           continue;
         }
+      }
+      if (record.closing || signal?.aborted) {
+        try { sock?.destroy(); } catch {}
+        return { ok: false, error: fail("connect-cancelled", "SSH connection cancelled") };
       }
       const client = new Client();
       record.client = client;
@@ -633,9 +648,9 @@ export class ConnectionMethods {
    * @param {Array<Record<string, any>>} proxyJump
    * @param {string} targetHost
    * @param {number} targetPort
-   * @param {{initialSock?: import("node:stream").Duplex, diagnostic?: boolean}} [options]
+   * @param {{initialSock?: import("node:stream").Duplex, diagnostic?: boolean, signal?: AbortSignal}} [options]
    */
-  async connectChain(proxyJump, targetHost, targetPort, { initialSock, diagnostic = false } = {}) {
+  async connectChain(proxyJump, targetHost, targetPort, { initialSock, diagnostic = false, signal } = {}) {
     const hops = [];
     // Seeded by the outbound proxy when one is configured: the first hop then
     // speaks through the tunnel instead of dialling TCP itself. Named options
@@ -680,7 +695,8 @@ export class ConnectionMethods {
       this.attachHostVerifier(hopConnectConfig, hopState, hopConnectConfig.host, hopConnectConfig.port, hopConfig.hostKeyMode);
       const hopClient = new Client();
       try {
-        await new Promise((resolve, reject) => {
+        signal?.throwIfAborted();
+        await waitForSsh(new Promise((resolve, reject) => {
           // Standing error listener for the hop's whole life: ssh2 may emit a
           // second protocol error after the first one settled this promise,
           // and an unhandled 'error' crashes the DSH process.
@@ -694,10 +710,12 @@ export class ConnectionMethods {
           hopClient.once("ready", () => { if (!settled) { settled = true; resolve(); } });
           hopClient.on("error", (cause) => { if (!settled) { settled = true; reject(cause); } });
           hopClient.connect(hopConnectConfig);
-        });
+        }), signal);
         if (!diagnostic) await this.persistFirstSeenHostKey(hopState);
+        signal?.throwIfAborted();
       } catch (error) {
         for (const h of hops) { try { h.end(); } catch {} }
+        try { hopClient.end(); } catch {}
         if (hopState.hostKeyMismatch) {
           const m = hopState.hostKeyMismatch;
           const hostKeyFailure = this.hostKeyError(m);
@@ -713,15 +731,17 @@ export class ConnectionMethods {
       const next = index + 1 < proxyJump.length ? proxyJump[index + 1] : null;
       const nextHost = next !== null ? next.host : targetHost;
       const nextPort = next !== null ? (next.port ?? 22) : targetPort;
-      sock = await new Promise((resolve, reject) => {
+      sock = await waitForSsh(new Promise((resolve, reject) => {
         hopClient.forwardOut("127.0.0.1", 0, nextHost, nextPort, (error, stream) => {
           if (error) {
-            for (const h of hops) { try { h.end(); } catch {} }
             reject(new Error(`proxyJump hop ${index + 1} forwardOut to ${nextHost}:${nextPort}: ${error.message}`));
           } else {
             resolve(stream);
           }
         });
+      }), signal).catch((error) => {
+        for (const h of hops) { try { h.end(); } catch {} }
+        throw error;
       });
     }
     return { hops, sock };
@@ -864,19 +884,23 @@ export class ConnectionMethods {
    * in-flight reconnect (bounded). Resolves false only when the connection was
    * explicitly closed or reconnect did not complete in time.
    */
-  ensureAlive(record, timeoutMs = RECONNECT_WAIT_MS) {
+  ensureAlive(record, timeoutMs = RECONNECT_WAIT_MS, signal) {
+    if (signal?.aborted) return Promise.resolve(false);
     if (record.closing) return Promise.resolve(false);
     if (!record.dead) return Promise.resolve(true);
     return new Promise((resolve) => {
       const waiter = (alive) => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
         resolve(alive);
       };
-      const timer = setTimeout(() => {
+      const cancel = () => {
         const index = record.reconnectWaiters.indexOf(waiter);
         if (index !== -1) record.reconnectWaiters.splice(index, 1);
-        resolve(false);
-      }, timeoutMs);
+        waiter(false);
+      };
+      const timer = setTimeout(cancel, timeoutMs);
+      signal?.addEventListener("abort", cancel, { once: true });
       record.reconnectWaiters.push(waiter);
     });
   }

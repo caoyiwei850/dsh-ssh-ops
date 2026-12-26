@@ -61,6 +61,12 @@ try {
   const button = (name) => [...document.querySelectorAll("button")].find((item) => item.textContent === name);
   assert.ok(document.querySelector('input[type="search"]'));
   assert.ok(button("新增服务器"));
+  await act(async () => button("新增服务器").click());
+  const editor = document.querySelector(".dsh-ssh-ops-resource-modal");
+  await act(async () => editor.parentElement.click());
+  assert.ok(editor.isConnected, "backdrop clicks preserve the server form");
+  await act(async () => button("取消").click());
+  assert.ok(!editor.isConnected, "cancel still closes the server form");
   assert.match(text(), /Test group|temporary\.example/);
   await act(async () => document.querySelector(".dsh-ssh-ops-group-heading").click());
   await act(async () => button("测试连接").click());

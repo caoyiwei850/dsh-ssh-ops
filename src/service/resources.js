@@ -4,6 +4,7 @@
  * Methods of SshOpsService, installed onto its prototype by applyMixins()
  * in src/index.js; `this` is always the live service instance.
  */
+import { waitForSsh } from "../ssh-cancellation.js";
 import { createHash, randomUUID } from "node:crypto";
 import { findReusableProfileConnection, matchesRoute, profileProxyPasswordRef, sameProxy } from "../profile-connection.js";
 import { resolveProfileRef, AUTO_CONNECT_DISABLED_MESSAGE } from "../agent-connect.js";
@@ -433,7 +434,7 @@ export class ResourceMethods {
     }
   }
 
-  async profileConnect(request, diagnostic) {
+  async profileConnect(request, diagnostic, signal) {
     try {
       const record = this.requireProfileTable().get(request.profileId);
       if (record === undefined) return { ok: false, error: fail("no-profile", `SSH resource "${request.profileId}" does not exist`) };
@@ -449,7 +450,7 @@ export class ResourceMethods {
         return { ok: true, value };
       }
       const refs = record.credentialId ? sharedCredentialRefs(record.credentialId) : profileCredentialRefs(request.profileId);
-      const targetAuth = await this.resolveCredentialAuth(refs, record.authKind);
+      const targetAuth = await waitForSsh(this.resolveCredentialAuth(refs, record.authKind), signal);
       if (targetAuth === undefined) {
         return { ok: false, error: fail("credential-missing", `SSH resource "${record.name}" has no saved ${record.authKind === "password" ? "password" : "private key"}`) };
       }
@@ -463,27 +464,27 @@ export class ResourceMethods {
           const jump = this.requireProfileTable().get(hop.profileId);
           if (jump === undefined) return { ok: false, error: fail("no-profile", `jump-host profile "${hop.profileId}" does not exist`) };
           const jumpRefs = jump.credentialId ? sharedCredentialRefs(jump.credentialId) : profileCredentialRefs(hop.profileId);
-          const auth = await this.resolveCredentialAuth(jumpRefs, jump.authKind);
+          const auth = await waitForSsh(this.resolveCredentialAuth(jumpRefs, jump.authKind), signal);
           if (auth === undefined) return { ok: false, error: fail("credential-missing", `jump host "${jump.name}" has no saved credential`) };
           proxyJump.push({ profileId: hop.profileId, host: jump.host, port: jump.port, username: jump.username, hostKeyMode: jump.hostKeyMode, auth });
           continue;
         }
         if ((hop.authKind ?? "credential") === "password") {
-          const secret = await this.ctx.credentials.resolve(credentialRef(profileJumpPasswordRef(request.profileId, index)));
+          const secret = await waitForSsh(this.ctx.credentials.resolve(credentialRef(profileJumpPasswordRef(request.profileId, index))), signal);
           if (secret === undefined) return { ok: false, error: fail("credential-missing", `jump host "${hop.host}" has no saved password`) };
           proxyJump.push({ host: hop.host, port: hop.port, username: hop.username, hostKeyMode: hop.hostKeyMode, auth: { kind: "password", password: secret.value } });
           continue;
         }
         if (hop.authKind === "key") {
-          const privateKey = await this.ctx.credentials.resolve(credentialRef(profileJumpPrivateKeyRef(request.profileId, index)));
+          const privateKey = await waitForSsh(this.ctx.credentials.resolve(credentialRef(profileJumpPrivateKeyRef(request.profileId, index))), signal);
           if (privateKey === undefined) return { ok: false, error: fail("credential-missing", `jump host "${hop.host}" has no saved private key`) };
-          const passphrase = await this.ctx.credentials.resolve(credentialRef(profileJumpPassphraseRef(request.profileId, index)));
+          const passphrase = await waitForSsh(this.ctx.credentials.resolve(credentialRef(profileJumpPassphraseRef(request.profileId, index))), signal);
           proxyJump.push({ host: hop.host, port: hop.port, username: hop.username, hostKeyMode: hop.hostKeyMode, auth: { kind: "key", privateKey: privateKey.value, ...(passphrase === undefined ? {} : { passphrase: passphrase.value }) } });
           continue;
         }
         const credential = this.requireCredentialTable().get(hop.credentialId);
         const hopRefs = sharedCredentialRefs(hop.credentialId);
-        const auth = await this.resolveCredentialAuth(hopRefs, credential.authKind);
+        const auth = await waitForSsh(this.resolveCredentialAuth(hopRefs, credential.authKind), signal);
         if (auth === undefined) return { ok: false, error: fail("credential-missing", `jump host "${hop.host}" has no saved credential`) };
         proxyJump.push({ host: hop.host, port: hop.port, username: hop.username, hostKeyMode: hop.hostKeyMode, auth });
       }
@@ -501,7 +502,7 @@ export class ResourceMethods {
         ...(record.proxy ? { proxy: record.proxy, proxyRevision: record.proxyRevision } : {}),
         ...(request.proxyJumpProfileIds ? { jumpOverride: configuredHops } : {}),
         ...(proxyJump.length > 0 ? { proxyJump } : {})
-      }, request.profileId, diagnostic);
+      }, request.profileId, diagnostic, signal);
     } catch (error) {
       return { ok: false, error: fail("profile-connect-failed", error.message) };
     }
@@ -590,7 +591,8 @@ export class ResourceMethods {
    * land on it, and a terminal is opened so the operator can always see which
    * machine the agent moved to in the right-side panel.
    */
-  async agentConnectProfile(request) {
+  async agentConnectProfile(request, signal) {
+    signal?.throwIfAborted();
     if (!this.agentAutoConnect) {
       return { ok: false, error: fail("auto-connect-disabled", t(AUTO_CONNECT_DISABLED_MESSAGE)) };
     }
@@ -606,7 +608,7 @@ export class ResourceMethods {
     if (!resolved.ok) return { ok: false, error: fail(resolved.code, resolved.message) };
     const knownConnectionIds = new Set(this.connections.keys());
     const previousActiveConnectionId = this.activeConnectionId;
-    const connected = await this.profileConnect({ profileId: resolved.profileId, reuseExisting: true });
+    const connected = await this.profileConnect({ profileId: resolved.profileId, reuseExisting: true }, undefined, signal);
     if (!connected.ok) return connected;
     const connectionId = connected.value.connectionId;
     const reused = knownConnectionIds.has(connectionId);
@@ -623,11 +625,12 @@ export class ResourceMethods {
     // the right-side panel, not just exist as an invisible transport.
     let openedSessionId = null;
     if (connection.sessions.size === 0) {
-      const opened = await this.openSession({ connectionId, openedBy: "agent" });
+      const opened = await this.openSession({ connectionId, openedBy: "agent" }, signal);
       if (!opened.ok) return rollback(opened.error);
       openedSessionId = opened.value.sessionId;
       terminalOpened = true;
     }
+    if (signal?.aborted) return rollback(fail("connect-cancelled", "SSH connection cancelled"), openedSessionId);
     const selected = await this.selectConnection({ connectionId });
     if (!selected.ok) return rollback(selected.error, openedSessionId);
     // A new token on every request lets the browser re-open a reused server

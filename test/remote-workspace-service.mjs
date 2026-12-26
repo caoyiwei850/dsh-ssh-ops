@@ -118,6 +118,34 @@ function withDirectory(service, fallback) {
   assert.deepEqual((await service.remoteWorkspaceList()).value.bindings, []);
 }
 
+// DSH v3 workspaces own environments. Bindings still identify one directory,
+// even if multiple workspaces share it or the session moves below it.
+{
+  const service = makeService();
+  const environments = new Map([
+    ["a", { resources: [{ kind: "dir", path: "/app" }, { kind: "dir", path: "/shared" }] }],
+    ["b", { resources: [{ kind: "dir", path: "/shared" }] }]
+  ]);
+  const registry = {
+    list: () => [{ defaultEnvironmentId: "a", title: "app" }, { defaultEnvironmentId: "b", title: "other" }],
+    environments: { require: (id) => environments.get(id) }
+  };
+  service.ctx.get = (name) => {
+    if (name === "workspaceRegistry") return registry;
+    if (name === "workingDirectory") return { get: () => "/shared/sub" };
+  };
+  const listed = await service.remoteWorkspaceList();
+  assert.deepEqual(listed.value.workspaces, [{ path: "/app", title: "app" }, { path: "/shared", title: "app" }]);
+  assert.equal(remoteWorkspaceListResultSchema.safeParse(listed).success, true);
+  const request = { workspacePath: "/shared", profileId: PROFILE_ID, remotePath: "/srv/app" };
+  assert.equal((await service.remoteWorkspaceSave(request)).ok, true);
+  assert.match(service.remoteWorkspacePromptFor({ header: { cwd: "/app" } }), /\/shared/);
+  assert.equal(service.remoteBindingFor("/app"), undefined);
+  environments.get("a").resources.pop();
+  environments.get("b").resources[0].path = "/other";
+  assert.equal((await service.remoteWorkspaceSave(request)).error.code, "no-workspace");
+}
+
 // ── the bound server shows as connected once a live connection exists ──────
 {
   const service = withDirectory(makeService({ connections: [["c1", connection("c1", PROFILE_ID)]] }), "/Users/me/work/app");

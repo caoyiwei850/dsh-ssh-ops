@@ -6,9 +6,8 @@
  * service, and it is the single place the client bundle reads the language
  * selection from. (Adapted from alexeyfadeev's PR #26.)
  *
- * DSH itself knows exactly two languages (`LOCALE_IDS = ["zh", "en"]` in
- * `@deepseek-ai/dsh-client-locale`), so "follow DSH Settings → Language" is a
- * plain read of its active locale rather than a mapping table.
+ * For additional host languages, use the host's own fallback for our
+ * bilingual dictionary so the panel and its sidebar title stay in sync.
  */
 import { useSyncExternalStore } from "react";
 import {
@@ -51,7 +50,7 @@ export function useLanguage() {
  */
 export function readHostLanguage(locale) {
   const fromSnapshot = (snapshot) =>
-    snapshot && typeof snapshot.active === "string" ? normalizeLanguage(snapshot.active) : null;
+    LANGUAGES.includes(snapshot?.active) ? snapshot.active : null;
   try {
     const direct = fromSnapshot(locale?.getSnapshot?.());
     if (direct !== null) return direct;

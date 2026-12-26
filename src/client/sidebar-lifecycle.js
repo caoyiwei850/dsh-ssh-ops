@@ -27,6 +27,8 @@ export function activateSidebarWhenAvailable(ctx, {
   });
 
   return () => {
+    // Cordis disposes the registration with its injection fiber.
+    if (typeof unwatch?.dispose === "function") return unwatch.dispose();
     unwatch?.();
     sidebarDispose?.();
     sidebarDispose = undefined;

@@ -234,7 +234,7 @@ export function ConnectDialog({ api, credentials, onClose, onConnected }) {
   const selectedProfile = profiles.find((profile) => profile.profileId === selectedProfileId);
 
   return (
-    <div style={panelStyles.dialogBackdrop} onClick={busy ? undefined : onClose}>
+    <div style={panelStyles.dialogBackdrop}>
       <div style={panelStyles.dialog} onClick={(e) => e.stopPropagation()}>
         <div style={panelStyles.dialogTitle}>{t("连接服务器")}</div>
         {profiles.length > 0 && (

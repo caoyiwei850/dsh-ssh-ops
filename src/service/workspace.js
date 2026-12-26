@@ -34,6 +34,22 @@ export function remoteWorkspacePromptOrder(registry) {
   return Number.isFinite(sandbox) ? sandbox - 1 : 100;
 }
 
+// Bindings are keyed by physical directory. A v3 environment can share a
+// directory with another workspace, so keep the first title in registry order.
+function workspaceCandidates(registry) {
+  const candidates = new Map();
+  for (const workspace of registry?.list?.() ?? []) {
+    const paths = workspace.defaultEnvironmentId === undefined
+      ? [workspace.path]
+      : registry.environments.require(workspace.defaultEnvironmentId).resources
+        .filter((resource) => resource.kind === "dir").map((resource) => resource.path);
+    for (const path of paths) {
+      if (!candidates.has(path)) candidates.set(path, { path, title: workspace.title ?? path });
+    }
+  }
+  return candidates;
+}
+
 export class RemoteWorkspaceMethods {
   // ── Remote workspaces (issue #38) ──────────────────────────────────────────
 
@@ -335,10 +351,7 @@ export class RemoteWorkspaceMethods {
         });
       }
       const registry = this.ctx.get("workspaceRegistry");
-      const workspaces = (registry?.list?.() ?? []).map((workspace) => ({
-        path: workspace.path,
-        title: workspace.title ?? workspace.path
-      }));
+      const workspaces = [...workspaceCandidates(registry).values()];
       return { ok: true, value: { bindings, workspaces } };
     } catch (error) {
       return { ok: false, error: fail("remote-workspace-list-failed", error.message) };
@@ -356,7 +369,7 @@ export class RemoteWorkspaceMethods {
       const profile = this.requireProfileTable().get(request.profileId);
       if (profile === undefined) return { ok: false, error: fail("no-profile", `SSH resource "${request.profileId}" does not exist`) };
       const registry = this.ctx.get("workspaceRegistry");
-      const known = new Set((registry?.list?.() ?? []).map((workspace) => workspace.path));
+      const known = workspaceCandidates(registry);
       if (known.size > 0 && !known.has(request.workspacePath)) {
         return { ok: false, error: fail("no-workspace", `workspace "${request.workspacePath}" is not registered in DSH`) };
       }

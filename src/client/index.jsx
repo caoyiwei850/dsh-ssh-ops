@@ -136,7 +136,12 @@ export async function apply(ctx) {
     let pluginManager;
     let pluginNavigation;
     own(ctx.inject(["remote.pluginManager"], (optionalCtx) => {
-      pluginManager = optionalCtx.remote.pluginManager;
+      // The generated invoker supplies the exact positional arguments:
+      // none on 0.2.2-rc.1, one optional options argument on 0.4.0-alpha.1.
+      const listing = optionalCtx.get("typert")?.remotes.get("pluginManager/listBundles");
+      pluginManager = typeof listing?.invoke === "function"
+        ? { listBundles: () => listing.invoke(optionalCtx.remote, {}) }
+        : optionalCtx.remote.pluginManager;
       return () => { pluginManager = undefined; };
     }));
     own(ctx.inject(["pluginNavigation"], (optionalCtx) => {

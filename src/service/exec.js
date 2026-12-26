@@ -11,6 +11,7 @@ import {
   stripCliOutput,
   sanitizeCliCommand
 } from "../network-cli.js";
+import { closeSshChannel, waitForSsh, SSH_TIMEOUT_WARNING } from "../ssh-cancellation.js";
 import { randomUUID } from "node:crypto";
 import { noConnectionGuidance } from "../agent-connect.js";
 import { assessShellCommand, CATEGORY_DELETE_FILES } from "../safety.js";
@@ -50,49 +51,59 @@ export class ExecMethods {
    * timeout flag set). Shared by the batch channel (raw) and the agent
    * ssh_exec path (mirrored into the panel terminal).
    */
-  async collectExecOutput(client, command, timeoutMs) {
-    const stream = await new Promise((resolve, reject) => {
-      client.exec(command, { pty: false }, (error, s) => {
-        if (error) reject(error);
-        else resolve(s);
-      });
-    });
+  async collectExecOutput(client, command, timeoutMs, signal) {
+    signal?.throwIfAborted();
     const state = { exitCode: null, stdout: "", stderr: "", truncated: false, timedOut: false };
-    // Settling is local-first: the timeout resolves NOW and only then tries
-    // to close the channel. Settling via the 'close' event alone would depend
-    // on the peer answering CHANNEL_CLOSE — a device that never responded to
-    // the exec request will not respond to the close either, and the caller
-    // would hang forever (#33). resolve() is idempotent, so a later close
-    // event is harmless.
-    let settle = () => {};
-    const timer = setTimeout(() => {
-      state.timedOut = true;
-      settle();
-      try { stream.close(); } catch {}
-    }, timeoutMs);
-    try {
-      await new Promise((resolve) => {
-        settle = () => resolve(undefined);
-        stream.on("data", (chunk) => {
-          const result = appendCapped(state.stdout, chunk.toString("utf8"), this.config.maxCommandOutputBytes);
-          state.stdout = result.text;
-          state.truncated ||= result.truncated;
+    return new Promise((resolve, reject) => {
+      let stream;
+      let settled = false;
+      const collect = (field) => (chunk) => {
+        const result = appendCapped(state[field], chunk.toString("utf8"), this.config.maxCommandOutputBytes);
+        state[field] = result.text;
+        state.truncated ||= result.truncated;
+      };
+      const stdout = collect("stdout");
+      const stderr = collect("stderr");
+      const finish = (error = undefined) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        stream?.removeListener?.("data", stdout);
+        stream?.stderr?.removeListener?.("data", stderr);
+        if (error) reject(error);
+        else resolve(state);
+      };
+      const stop = (error) => {
+        if (settled) return;
+        state.timedOut = !error;
+        finish(error); // Never wait for the peer to acknowledge CHANNEL_CLOSE.
+        if (stream) closeSshChannel(stream);
+      };
+      const abort = () => stop(signal.reason);
+      // Start before client.exec: a server can ignore the channel request itself.
+      const timer = setTimeout(() => stop(undefined), timeoutMs);
+      signal?.addEventListener("abort", abort, { once: true });
+      try {
+        client.exec(command, { pty: false }, (error, channel) => {
+          if (settled) return closeSshChannel(channel);
+          if (error) return finish(error);
+          stream = channel;
+          stream.on("data", stdout);
+          stream.stderr.on("data", stderr);
+          stream.on("close", (code) => {
+            if (settled) return;
+            state.exitCode = typeof code === "number" ? code : null;
+            finish();
+          });
+          stream.on("error", () => {
+            if (settled) return;
+            state.streamError = true;
+            finish();
+          });
         });
-        stream.stderr.on("data", (chunk) => {
-          const result = appendCapped(state.stderr, chunk.toString("utf8"), this.config.maxCommandOutputBytes);
-          state.stderr = result.text;
-          state.truncated ||= result.truncated;
-        });
-        stream.on("close", (code) => {
-          state.exitCode = typeof code === "number" ? code : null;
-          settle();
-        });
-        stream.on("error", () => { state.streamError = true; settle(); });
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-    return state;
+      } catch (error) { finish(error); }
+    });
   }
 
   async execRawOnClient(client, command, timeoutMs = 30000) {
@@ -135,7 +146,8 @@ export class ExecMethods {
     return conn.loginShellProbe.then(() => conn.loginShell);
   }
 
-  async execOnConnection(connectionId, command, timeoutMs = 30000, _retried = false, approvalToken) {
+  async execOnConnection(connectionId, command, timeoutMs = 30000, _retried = false, approvalToken, signal) {
+    signal?.throwIfAborted();
     const policy = this.resolveExecPolicy(connectionId);
     const decision = assessShellCommand(command, policy);
     let trashScript = null;
@@ -160,7 +172,7 @@ export class ExecMethods {
       if (trashScript) {
         // Approved simple delete: the reversible trash move is what actually
         // runs on the exec channel; the agent sees its output like any exec.
-        return await this.runPreparedExec(connectionId, trashScript, command, true, timeoutMs);
+        return await this.runPreparedExec(connectionId, trashScript, command, true, timeoutMs, signal);
       }
       // Approved non-trash command: fall through and run it as written.
     }
@@ -169,14 +181,15 @@ export class ExecMethods {
     // Type the command into the already-open interactive terminal and
     // complete on prompt return instead of hanging on exec.
     const conn = this.connections.get(connectionId);
-    if (conn && !conn.dead && conn.loginShell === undefined) await this.resolveLoginShell(conn);
+    if (conn && !conn.dead && conn.loginShell === undefined) await waitForSsh(this.resolveLoginShell(conn), signal);
+    signal?.throwIfAborted();
     // The flag is only trusted while the login shell is NOT known to be
     // POSIX: a host that answered `echo $SHELL` provably has a working exec
     // channel, so a stale flag must never divert it to the terminal.
     if (conn !== void 0 && conn.execStalled && !posixLoginShell(conn.loginShell)) {
-      return this.cliExecOnConnection(conn, command, timeoutMs);
+      return this.cliExecOnConnection(conn, command, timeoutMs, signal);
     }
-    const result = await this.runPreparedExec(connectionId, command, command, false, timeoutMs);
+    const result = await this.runPreparedExec(connectionId, command, command, false, timeoutMs, signal);
     if (conn && result.ok && !result.value.timedOut) conn.execStalled = false;
     return result;
   }
@@ -186,7 +199,8 @@ export class ExecMethods {
    * PTY session; otherwise surface the plain-language "no terminal" error
    * (#33 P1) instead of a silent empty timeout.
    */
-  async cliExecOnConnection(conn, command, timeoutMs = 30000) {
+  async cliExecOnConnection(conn, command, timeoutMs = 30000, signal) {
+    signal?.throwIfAborted();
     const session = [...conn.sessions]
       .map((id) => this.sessions.get(id))
       .find((candidate) => candidate && candidate.exited === null && candidate.stream !== null);
@@ -196,7 +210,7 @@ export class ExecMethods {
         error: fail("cli-no-terminal", t("该设备不支持 exec 通道（网络 CLI 设备，如华为 VRP / 华三 Comware），且当前没有打开的交互终端。请先在右侧 SSH 面板打开该设备的终端，再重试 ssh_exec；或在终端手动执行命令。"))
       };
     }
-    return this.cliExecOnSession(conn, session, command, timeoutMs);
+    return this.cliExecOnSession(conn, session, command, timeoutMs, signal);
   }
 
   /**
@@ -208,7 +222,8 @@ export class ExecMethods {
    * has already run for this command in execOnConnection; this path adds the
    * format gate and its own serialization (one CLI query per connection).
    */
-  async cliExecOnSession(conn, session, command, timeoutMs = 30000) {
+  async cliExecOnSession(conn, session, command, timeoutMs = 30000, signal) {
+    signal?.throwIfAborted();
     if (conn.cliBusy) {
       return { ok: false, error: fail("cli-busy", t("该网络设备的上一条查询尚未完成，请稍候再试")) };
     }
@@ -246,14 +261,15 @@ export class ExecMethods {
       const deadline = startedAtMs + timeoutMs;
       let pages = 0;
       for (;;) {
-        await new Promise((resolve) => setTimeout(resolve, 80));
+        await waitForSsh(new Promise((resolve) => setTimeout(resolve, 80)), signal);
+        signal?.throwIfAborted();
         const text = collected;
         // Completion first: a prompt return ends the command even if an
         // older ---- More ---- marker is still inside the window — the
         // collected text keeps every past marker, so checking paging first
         // would loop forever on short final pages (#33 follow-up).
         if (promptReturned(text, promptLine)) break;
-        if (cliPageRequested(text)) {
+        if (Date.now() < deadline && cliPageRequested(text)) {
           if (pages >= 200) {
             return { ok: false, error: fail("cli-paging-loop", t("终端分页请求超过 200 次，查询已中止")) };
           }
@@ -304,10 +320,13 @@ export class ExecMethods {
     }
   }
 
-  async runPreparedExec(connectionId, prepared, displayCommand, trashRun, timeoutMs = 30000) {
+  async runPreparedExec(connectionId, prepared, displayCommand, trashRun, timeoutMs = 30000, signal) {
+    signal?.throwIfAborted();
     const conn = this.connections.get(connectionId);
     if (conn === void 0) return { ok: false, error: fail("no-connection", `connection "${connectionId}" does not exist`) };
-    if (!(await this.ensureAlive(conn))) {
+    const alive = await waitForSsh(this.ensureAlive(conn, undefined, signal), signal);
+    signal?.throwIfAborted();
+    if (!alive) {
       return { ok: false, error: fail("connection-lost", `connection "${connectionId}" is down and could not be re-established`) };
     }
     // An exec channel always starts in the login home directory — the panel's
@@ -316,7 +335,8 @@ export class ExecMethods {
     // so the command runs where the operator's terminal is, and the resolved
     // directory comes back on a stripped marker line. Reconnect before
     // dispatch when possible. After dispatch the remote may already have run it.
-    const shell = await this.resolveLoginShell(conn);
+    const shell = await waitForSsh(this.resolveLoginShell(conn), signal);
+    signal?.throwIfAborted();
     const sent = posixLoginShell(shell) ? buildCwdAwareCommand(prepared) : prepared;
     const commandId = randomUUID();
     const startedAt = new Date().toISOString();
@@ -324,7 +344,7 @@ export class ExecMethods {
     const client = conn.client;
     let state;
     try {
-      state = await this.collectExecOutput(client, sent, timeoutMs);
+      state = await this.collectExecOutput(client, sent, timeoutMs, signal);
     } catch (error) {
       // The transport may have died between the liveness check and the exec.
       if (conn.dead || conn.client !== client) {
@@ -569,7 +589,22 @@ export class ExecMethods {
   async executeCommand(request) {
     const selected = this.resolveConnection(request.connectionId);
     if (!selected.ok) return selected;
-    const result = await this.execOnConnection(selected.connectionId, request.command, request.timeoutMs, false, request.approvalToken);
+    // One budget includes reconnect, shell discovery, opening and reading.
+    const timeoutMs = request.timeoutMs ?? 30000;
+    const deadline = new AbortController();
+    const signal = request.signal ? AbortSignal.any([request.signal, deadline.signal]) : deadline.signal;
+    const timer = setTimeout(() => deadline.abort(), timeoutMs);
+    let result;
+    try {
+      result = await this.execOnConnection(selected.connectionId, request.command, timeoutMs, false, request.approvalToken, signal);
+      signal.throwIfAborted();
+    } catch (error) {
+      if (deadline.signal.aborted) return { ok: false, error: fail("exec-timeout", SSH_TIMEOUT_WARNING) };
+      if (signal.aborted) return { ok: false, error: fail("exec-cancelled", "SSH command cancelled. Check remote state before retrying.") };
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
     if (result.blocked) {
       return {
         ok: true,
@@ -628,7 +663,8 @@ export class ExecMethods {
    * written). Resolves the connection by id or the active one, then opens a
    * session lazily when none is live.
    */
-  async ensureSessionForWrite(connectionId) {
+  async ensureSessionForWrite(connectionId, signal) {
+    signal?.throwIfAborted();
     const selected = this.resolveConnection(connectionId);
     if (!selected.ok) return selected;
     const live = [...selected.connection.sessions].some((sessionId) => {
@@ -636,7 +672,7 @@ export class ExecMethods {
       return session !== void 0 && session.exited === null && session.stream !== null;
     });
     if (live) return { ok: true, connectionId: selected.connectionId };
-    const opened = await this.openSession({ connectionId: selected.connectionId, cols: 100, rows: 30, openedBy: "agent" });
+    const opened = await this.openSession({ connectionId: selected.connectionId, cols: 100, rows: 30, openedBy: "agent" }, signal);
     if (!opened.ok) return opened;
     return { ok: true, connectionId: selected.connectionId };
   }

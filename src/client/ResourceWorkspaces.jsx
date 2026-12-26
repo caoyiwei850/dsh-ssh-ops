@@ -76,7 +76,12 @@ export function ResourceWorkspaces({ api, profileId, projectPath }) {
     }
   };
 
-  const titleOf = (path) => workspaces.find((workspace) => workspace.path === path)?.title ?? path;
+  const titleOf = (path) => {
+    const title = workspaces.find((workspace) => workspace.path === path)?.title;
+    if (!title) return path;
+    return workspaces.some((workspace) => workspace.title === title && workspace.path !== path)
+      ? `${title} — ${path}` : title;
+  };
   const boundPaths = new Set((bindings ?? []).map((binding) => binding.workspacePath));
   const bindingByPath = new Map(allBindings.map((binding) => [binding.workspacePath, binding]));
   // Only offered when it would actually change the field.
@@ -124,7 +129,7 @@ export function ResourceWorkspaces({ api, profileId, projectPath }) {
               value={workspace.path}
             >
               {bindingByPath.has(workspace.path) && !boundPaths.has(workspace.path)
-                ? `${workspace.title ?? workspace.path} — ${t(`已绑定到其他 SSH 资源：${bindingByPath.get(workspace.path).profileName || bindingByPath.get(workspace.path).profileId}`)}`
+                ? `${titleOf(workspace.path)} — ${t(`已绑定到其他 SSH 资源：${bindingByPath.get(workspace.path).profileName || bindingByPath.get(workspace.path).profileId}`)}`
                 : workspace.title ? `${workspace.title} — ${workspace.path}` : workspace.path}
             </option>
           ))}

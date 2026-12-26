@@ -4,6 +4,7 @@
  * Methods of SshOpsService, installed onto its prototype by applyMixins()
  * in src/index.js; `this` is always the live service instance.
  */
+import { closeSshChannel, waitForSsh } from "../ssh-cancellation.js";
 import { createTerminalOutput, streamChunks } from "../terminal-output.js";
 import { randomUUID } from "node:crypto";
 import { noConnectionGuidance } from "../agent-connect.js";
@@ -23,11 +24,11 @@ import {
 } from "./shared.js";
 
 export class TerminalMethods {
-  async openSession(request) {
+  async openSession(request, signal) {
     const conn = this.connections.get(request.connectionId);
     if (conn === void 0) return { ok: false, error: fail("no-connection", noConnectionGuidance(request.connectionId, this.savedResourceNameList(), this.agentAutoConnect)) };
     if (this.sessions.size >= MAX_SESSIONS) return { ok: false, error: fail("session-limit", `too many live sessions (${MAX_SESSIONS})`) };
-    if (!(await this.ensureAlive(conn))) {
+    if (!(await this.ensureAlive(conn, undefined, signal)) || signal?.aborted) {
       return { ok: false, error: fail("connection-lost", `connection "${request.connectionId}" is down and could not be re-established`) };
     }
     const sessionId = randomUUID();
@@ -81,7 +82,7 @@ export class TerminalMethods {
     this.exitedSessions.delete(sessionId);
     conn.sessions.add(sessionId);
     try {
-      const stream = await new Promise((resolve, reject) => {
+      const stream = await waitForSsh(new Promise((resolve, reject) => {
         const opened = (error, s) => {
           if (error) reject(error);
           else resolve(s);
@@ -91,7 +92,11 @@ export class TerminalMethods {
         // session.stream.setWindow), so the two paths converge below.
         if (loginCommand) conn.client.exec(loginCommand, { pty: { term: "xterm-256color", cols, rows } }, opened);
         else conn.client.shell({ term: "xterm-256color", cols, rows }, opened);
-      });
+      }), signal, closeSshChannel);
+      if (signal?.aborted) {
+        closeSshChannel(stream);
+        signal.throwIfAborted();
+      }
       session.stream = stream;
       stream.on("data", (chunk) => {
         this.appendSessionOutput(session, chunk.toString("utf8"));

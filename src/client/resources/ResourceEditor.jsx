@@ -132,7 +132,7 @@ export function ResourceEditor({ initial, groups, profiles, sharedCredentials = 
 
   const primaryConfigured = initial?.credentialConfigured;
   return (
-    <div style={styles.backdrop} onClick={busy ? undefined : onClose}>
+    <div style={styles.backdrop}>
       <div className="dsh-ssh-ops-resource-modal" style={{ ...styles.dialog, width: 520 }} onClick={(event) => event.stopPropagation()}>
         <div style={styles.dialogTitle}>{form.profileId ? t("编辑 SSH 资源") : t("新增 SSH 资源")}</div>
         {/* Two fixed tabs, no sliding thumb: the thumb is sized for the

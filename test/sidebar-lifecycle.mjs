@@ -1,5 +1,24 @@
 import assert from "node:assert/strict";
+import { Context } from "@deepseek-ai/cordis";
 import { activateSidebarWhenAvailable } from "../src/client/sidebar-lifecycle.js";
+
+// Cordis inject returns a child Fiber. Unloading it owns the registration.
+{
+  const ctx = new Context();
+  ctx.provide("sidebarRightTabs", {});
+  ctx.provide("sidebarRight", {});
+  const events = [];
+  const dispose = activateSidebarWhenAvailable(ctx, {
+    registerSidebar: () => {
+      events.push("registered");
+      return () => events.push("disposed");
+    }
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  await dispose();
+  await ctx.fiber.dispose();
+  assert.deepEqual(events, ["registered", "disposed"]);
+}
 
 function fakeContext() {
   let callback;

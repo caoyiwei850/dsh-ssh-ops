@@ -14,6 +14,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { readHostLanguage } from "../src/client/locale.js";
 import {
   DEFAULT_LANGUAGE,
   EN_MESSAGES,
@@ -27,13 +28,21 @@ import {
 } from "../src/i18n/core.js";
 
 // ── supported languages ────────────────────────────────────────────────────
-assert.deepEqual(LANGUAGES, ["zh", "en"], "the plugin supports exactly the two languages DSH can show");
+assert.deepEqual(LANGUAGES, ["zh", "en"], "the plugin ships two languages");
 assert.equal(DEFAULT_LANGUAGE, "zh", "Chinese is the source language and the default");
 assert.deepEqual(Object.keys(LANGUAGE_LABELS).sort(), ["en", "zh"], "each language has a label for the combobox");
 
 assert.equal(normalizeLanguage("zh"), "zh");
 assert.equal(normalizeLanguage("en"), "en");
-assert.equal(normalizeLanguage("fr"), DEFAULT_LANGUAGE, "a language DSH may gain later degrades to the default");
+assert.equal(normalizeLanguage("fr"), DEFAULT_LANGUAGE, "unsupported stored values use the plugin default");
+assert.equal(readHostLanguage({
+  getSnapshot: () => ({ active: "ja" }),
+  bind: () => () => "SSH Terminal"
+}), "en", "the panel follows the host dictionary fallback for additional languages");
+assert.equal(readHostLanguage({
+  getLocale: () => ({ active: "zh-Hant" }),
+  bind: () => () => "SSH 终端" // i18n-ignore: host dictionary probe
+}), "zh");
 assert.equal(normalizeLanguage(undefined), DEFAULT_LANGUAGE);
 assert.equal(normalizeLanguage(null), DEFAULT_LANGUAGE);
 
@@ -82,6 +91,8 @@ assert.equal(normalizeLanguage(null), DEFAULT_LANGUAGE);
     "批准=本次执行；拒绝=命令不会运行。"
   );
   assert.ok(escapedValue.includes("printf 'a\\nb'"), "captured values keep literal backslash sequences");
+  const deletion = t("AI 请求删除 host 上的：\n/tmp/a\\nb\n批准后优先执行移入回收站的可逆删除；拒绝则不会删除任何内容。");
+  assert.ok(deletion.startsWith("The AI asks to delete the following on host:\n/tmp/a\\nb\nApproving"));
   const blockedSql = t(
     "⚠️ 已拦截：policy\nSQL 未执行，请在数据库面板 SQL 编辑器粘贴执行：\n" +
     "```sql\nDROP TABLE example\n```\n" +
