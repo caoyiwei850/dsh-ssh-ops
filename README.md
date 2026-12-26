@@ -13,7 +13,7 @@
 [![dsh.so install · dsh 0.2.2-rc.1](https://cdn.dsh.so/badge/install/dsh-ssh-ops@0.2.2-rc.1.svg)](https://www.dsh.so/artifact/dsh-ssh-ops/?ref=badge-install)
 [![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/caoyiwei850/dsh-ssh-ops)
 
-> **v0.4.17（未发布）** 新增 SOCKS5 和 HTTP CONNECT 代理支持，改进 OpenSSH 配置导入和断线重连，缩小客户端体积。详见[更新日志](CHANGELOG.md)。
+> **v0.4.17** 新增 SOCKS5 和 HTTP CONNECT 代理支持，改进 OpenSSH 配置导入和断线重连，缩小客户端体积。详见[更新日志](CHANGELOG.md)。
 
 > **v0.4.16** 支持按对话固定 Agent 的 SSH 目标、新增连接诊断，并统一文件传输入口。详见 [版本说明](https://github.com/caoyiwei850/dsh-ssh-ops/releases/tag/v0.4.16)。
 

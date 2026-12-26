@@ -160,4 +160,3 @@ export function ResourceBackupDialog({ mode, api, onClose, onImported }) {
     <div style={styles.actions}><button type="button" onClick={onClose} disabled={busy} style={styles.secondary}>{t("关闭")}</button><button type="button" onClick={submit} disabled={busy || Boolean(success)} style={styles.primary}>{busy ? t("处理中…") : mode === "export" ? t("导出") : preview ? t("确认导入") : t("预览备份")}</button></div>
   </div></div>;
 }
-

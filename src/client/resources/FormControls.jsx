@@ -49,4 +49,3 @@ export function ActionIcon({ kind }) {
   if (kind === "delete") return <svg {...common}><path d="M4 7h16M10 11v5m4-5v5M9 7l1-2h4l1 2m-9 0 1 12h10l1-12" /></svg>;
   return <svg {...common}><path d="M8 8v8m8-8v8" /></svg>;
 }
-
