@@ -436,10 +436,12 @@ export function SshFiles({ api, connectionId, serverLabel, onCd, initialPath = "
             if (!overwrite) name = nextUploadName(originalName, items);
           }
           const remotePath = joinPath(dir, name);
-          updateTask(task, { current: name, sent: completedBytes, writing: false });
+          updateTask(task, { current: name, sent: completedBytes, writing: false, speed: 0 });
+          const started = performance.now();
           try {
             await api.sftpUploadFile(connectionId, remotePath, file, (sent) => {
-              updateTask(task, { current: name, sent: completedBytes + sent, writing: sent >= file.size });
+              const elapsed = Math.max(0.1, (performance.now() - started) / 1000);
+              updateTask(task, { current: name, sent: completedBytes + sent, writing: sent >= file.size, speed: Math.round(sent / elapsed) });
             }, signal, { overwrite });
           } catch (error) {
             if (error?.code !== "target-exists") throw error;

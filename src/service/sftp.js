@@ -13,11 +13,14 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { pipeline as streamPipeline } from "node:stream/promises";
 import { runTransferTasks, joinRemotePath, splitRemotePath } from "../sftp-dir.js";
 import { uploadPipeline } from "../sftp-pipeline.js";
+import { waitForSsh } from "../ssh-cancellation.js";
 import { readRemoteDigest } from "../sftp-remote-digest.js";
 import { hasInteractiveTerminal, scheduleUploadWrite } from "../ssh-upload-scheduling.js";
 import { saveEditorFile } from "../sftp-editor-save.js";
 import { hashTransferStream, transferConnectionIdentity } from "../transfer-tasks.js";
 import { MAX_COMMAND_OUTPUT_BYTES, SFTP_DIR_FILE_IDLE_TIMEOUT_MS, MAX_FILE_READ_BYTES, tailCapped } from "./shared.js";
+
+const DEDICATED_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 export class SftpMethods {
   // ── SFTP (file management) ─────────────────────────────────────────────────
@@ -284,14 +287,14 @@ export class SftpMethods {
   }
 
   /** Bound a remote SFTP operation without assuming the server will reply. */
-  async sftpDeadline(operation) {
+  async sftpDeadline(operation, signal = undefined) {
     const timeoutMs = Math.max(1, this.config?.sftpOperationTimeoutMs ?? 30000);
     let timer;
     try {
-      return await Promise.race([
+      return await waitForSsh(Promise.race([
         operation,
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`SFTP operation timed out after ${timeoutMs} ms`)), timeoutMs); })
-      ]);
+      ]), signal);
     } finally { clearTimeout(timer); }
   }
 
@@ -466,7 +469,7 @@ export class SftpMethods {
     }
   }
 
-  /** Agent upload: a unique remote partial and a verified in-memory checkpoint. */
+  /** Agent upload: a unique remote partial and a resumable acknowledged prefix. */
   async sftpUploadLocalFile(request) {
     const selected = this.resolveConnection(request.connectionId);
     if (!selected.ok) return selected;
@@ -479,12 +482,13 @@ export class SftpMethods {
       return { ok: false, error: fail("sftp-resume-invalid", "Resume task not found, already running, or does not match the source and destination") };
     }
     const task = previous ?? tasks.start({ connectionId: conn.id, identity: transferConnectionIdentity(conn), source: request.localPath, target: request.remotePath, partial: `${request.remotePath}.dsh-upload-${randomUUID()}.tmp`, total: 0, digest: "", checkpoint: 0 });
-    if (previous) { task.status = "running"; task.error = ""; task.controller = new AbortController(); tasks.ownedIds.add(task.id); }
+    if (previous) { task.status = "running"; task.error = ""; task.controller = new AbortController(); }
     const signal = task.controller.signal;
     const relay = () => task.controller.abort(request.signal?.reason);
     if (request.signal?.aborted) relay();
     else request.signal?.addEventListener("abort", relay, { once: true });
     const initialCheckpoint = task.checkpoint;
+    let dedicated;
     try {
       const stat = await fsStat(task.source);
       if (!stat.isFile()) throw new Error("Source is not a file");
@@ -495,15 +499,26 @@ export class SftpMethods {
       if (previous && task.digest && digest !== task.digest) throw new Error("Source file changed; resume refused");
       task.digest = digest;
       if (tasks.journalPath && !task.identity) throw new Error("Cannot record the transfer safely without the server identity");
-      await tasks.persist();
+      // A failed resume claim must not let later checkpoints overwrite a
+      // different runtime's copy of the task.
+      if (previous) tasks.ownedIds.add(task.id);
+      try { await tasks.persist(); }
+      catch (error) {
+        if (previous) tasks.ownedIds.delete(task.id);
+        throw error;
+      }
+      if (task.total >= DEDICATED_UPLOAD_BYTES && hasInteractiveTerminal(conn)) {
+        dedicated = await this.openUploadConnection(conn, signal);
+      }
+      const transport = dedicated?.connection ?? conn;
       if (request.remoteWorkspaceRoot !== undefined) {
-        await this.assertRemoteWorkspaceTarget(conn, request.remoteWorkspaceRoot, task.target);
-        await this.assertRemoteWorkspaceTarget(conn, request.remoteWorkspaceRoot, task.partial);
+        await this.sftpDeadline(this.assertRemoteWorkspaceTarget(transport, request.remoteWorkspaceRoot, task.target), signal);
+        await this.sftpDeadline(this.assertRemoteWorkspaceTarget(transport, request.remoteWorkspaceRoot, task.partial), signal);
       }
       let attempts = 0;
       for (;;) {
         if (signal.aborted) throw signal.reason ?? new Error("Upload cancelled");
-        const prepared = await this.requireSftp(conn);
+        const prepared = dedicated ? { ok: true, sftp: transport.sftp } : await this.requireSftp(conn);
         if (!prepared.ok) throw new Error(prepared.error.message);
         const sftp = prepared.sftp;
         // statvfs is optional and does not require an SSH shell. Unsupported
@@ -523,22 +538,23 @@ export class SftpMethods {
           if (Number(stats?.f_frsize) > 0 && Number.isFinite(available) && available < task.total) throw new Error(`Remote disk has ${available} bytes available; ${task.total} required`);
         }
         if (task.checkpoint > 0) {
-          const remoteStat = await this.sftpCall(prepared, (cb) => sftp.stat(task.partial, cb));
+          const remoteStat = await this.sftpDeadline(this.sftpCall(prepared, (cb) => sftp.stat(task.partial, cb)), signal);
           if (remoteStat.size < task.checkpoint) throw new Error("Remote partial is shorter than the checkpoint; resume refused");
           const localPrefix = await hashTransferStream(createReadStream(task.source, { start: 0, end: task.checkpoint - 1 }), signal);
           const remotePrefix = await hashTransferStream(sftp.createReadStream(task.partial, { start: 0, end: task.checkpoint - 1 }), signal);
           if (localPrefix !== remotePrefix) throw new Error("Remote partial does not match the source; resume refused");
         }
         try {
+          tasks.beginAttempt(task);
           await uploadPipeline(sftp, task.source, task.partial, {
             signal,
             start: task.checkpoint,
-            ...(hasInteractiveTerminal(conn) ? { window: 4 } : {}),
-            onProgress: (sent) => { task.checkpoint = sent; task.sent = sent; },
-            scheduleWrite: (write) => scheduleUploadWrite(conn, signal, () => this.sftpDeadline(write()))
+            ...(hasInteractiveTerminal(transport) ? { window: 4 } : {}),
+            onProgress: (sent) => tasks.progress(task, sent),
+            scheduleWrite: (write) => scheduleUploadWrite(transport, signal, () => this.sftpDeadline(write()))
           });
           if (await hashTransferStream(createReadStream(task.source), signal) !== task.digest) throw new Error("Source file changed during upload; commit refused");
-          const remoteDigest = await readRemoteDigest(conn.client, sftp, task.partial, {
+          const remoteDigest = await readRemoteDigest(transport.client, sftp, task.partial, {
             signal,
             timeoutMs: Math.max(1, this.config?.sftpOperationTimeoutMs ?? 30000)
           });
@@ -546,17 +562,17 @@ export class SftpMethods {
           if (verifiedDigest !== task.digest) throw new Error("Remote file verification failed; commit refused");
           if (signal.aborted) throw signal.reason ?? new Error("Upload cancelled");
           if (typeof sftp.ext_openssh_rename === "function") {
-            try { await this.sftpCall(prepared, (cb) => sftp.ext_openssh_rename(task.partial, task.target, cb)); }
+            try { await this.sftpDeadline(this.sftpCall(prepared, (cb) => sftp.ext_openssh_rename(task.partial, task.target, cb))); }
             catch (error) {
               if (error.message !== "Server does not support this extended request") throw error;
-              await this.sftpCall(prepared, (cb) => sftp.rename(task.partial, task.target, cb));
+              await this.sftpDeadline(this.sftpCall(prepared, (cb) => sftp.rename(task.partial, task.target, cb)));
             }
-          } else await this.sftpCall(prepared, (cb) => sftp.rename(task.partial, task.target, cb));
+          } else await this.sftpDeadline(this.sftpCall(prepared, (cb) => sftp.rename(task.partial, task.target, cb)));
           task.status = "done";
           task.sent = task.total;
           return { ok: true, value: { taskId: task.id, source: task.source, target: task.target, bytes: task.total, resumed: initialCheckpoint > 0 || attempts > 0, startOffset: initialCheckpoint } };
         } catch (error) {
-          if (signal.aborted || !conn.dead || attempts >= 3) throw error;
+          if (dedicated || signal.aborted || !conn.dead || attempts >= 3) throw error;
           attempts += 1;
           if (!(await this.ensureAlive(conn))) throw error;
         }
@@ -566,6 +582,8 @@ export class SftpMethods {
       task.error = error.message;
       return { ok: false, error: fail(signal.aborted ? "sftp-upload-cancelled" : "sftp-upload-failed", `${error.message} (task ${task.id})`) };
     } finally {
+      dedicated?.close();
+      delete task.rate;
       request.signal?.removeEventListener("abort", relay);
       tasks.prune();
       try { await tasks.persist(); } catch (error) { try { console.warn("[dsh-ssh-ops] Could not save transfer journal:", error.message); } catch {} }

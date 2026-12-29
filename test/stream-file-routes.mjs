@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { PassThrough, Readable, Writable } from "node:stream";
 import SshOpsService from "../src/index.js";
+import { noteTerminalInput } from "../src/ssh-upload-scheduling.js";
 
 function response() {
   return {
@@ -193,7 +194,7 @@ console.log("stream routes: archive namespace guard passed");
 
 // A browser upload must never truncate or delete an existing destination when
 // the request is cancelled. Only a completed temporary file may replace it.
-async function uploadFixture(cancel, concurrentTarget = false) {
+async function uploadFixture({ cancel = false, concurrentTarget = false, terminal } = {}) {
   const files = concurrentTarget ? new Map() : new Map([["/data/config", Buffer.from("original")]]);
   const sftp = {
     createWriteStream(path) {
@@ -227,11 +228,12 @@ async function uploadFixture(cancel, concurrentTarget = false) {
     }
   };
   const service = Object.create(SshOpsService.prototype);
-  const connection = { client: new EventEmitter() };
+  const connection = { client: new EventEmitter(), sessions: new Set(terminal ? ["terminal"] : []) };
   service.streamPrepareSftp = async () => ({ connection, sftp });
   const req = new EventEmitter();
   req.socket = { setTimeout() {}, removeListener() {} };
-  req.pause = () => {};
+  let paused = false;
+  req.pause = () => { paused = true; };
   req.resume = () => {};
   const res = Object.assign(new EventEmitter(), response());
   const finished = new Promise((resolve) => {
@@ -241,7 +243,9 @@ async function uploadFixture(cancel, concurrentTarget = false) {
   const url = new URL("http://localhost/ssh-ops/stream/file?path=%2Fdata%2Fconfig");
   if (concurrentTarget) url.searchParams.set("overwrite", "false");
   await service.streamUploadFile(req, res, url, "c1");
+  if (terminal === "typing") noteTerminalInput(connection);
   req.emit("data", Buffer.from("replacement"));
+  assert.equal(paused, terminal === "typing", "only recent input should pause a writable upload");
   if (cancel) req.emit("aborted");
   else req.emit("end");
   await finished;
@@ -251,7 +255,9 @@ async function uploadFixture(cancel, concurrentTarget = false) {
   if (concurrentTarget) assert.equal(JSON.parse(res.body).error.code, "target-exists");
 }
 
-await uploadFixture(true);
-await uploadFixture(false);
-await uploadFixture(false, true);
+await uploadFixture({ cancel: true });
+await uploadFixture();
+await uploadFixture({ concurrentTarget: true });
+await uploadFixture({ terminal: "idle" });
+await uploadFixture({ terminal: "typing" });
 console.log("stream routes: cancelled upload preserves target; completed upload replaces it");

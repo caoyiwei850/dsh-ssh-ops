@@ -1,20 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
-import { mkdtemp, writeFile, rm, readFile, stat } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, readFile, stat, utimes } from "node:fs/promises";
 import { Readable } from "node:stream";
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners } from "node:events";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import SshOpsService from "../src/index.js";
+import { keyFingerprint, makeKeyBlob } from "../src/hostkey.js";
 import { TransferTasks, transferConnectionIdentity } from "../src/transfer-tasks.js";
 import { registerSftpTools } from "../src/tools/sftp.js";
 import { sftpTransferListResultSchema, sftpTransferCancelResultSchema } from "../src/schemas.js";
 
-function fakeSftp() {
+function fakeSftp({ fail = true } = {}) {
   const files = new Map([["/dest", Buffer.from("original")]]);
-  let fail = true;
   return {
     files,
     open(path, flags, cb) { if (flags === "w") files.set(path, Buffer.alloc(0)); if (!files.has(path)) return cb(new Error("missing")); cb(null, path); },
@@ -41,6 +42,109 @@ function setup(sftp, { journalPath = null, id = "c1", host = "example" } = {}) {
   service.requireSftp = async () => ({ ok: true, sftp });
   return service;
 }
+
+test("large interactive uploads isolate the transport, clean up and fall back only during setup", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "dsh-large-upload-"));
+  const localPath = join(dir, "source");
+  try {
+    for (const mode of ["success", "below-threshold", "no-terminal", "missing", "connect-error", "sftp-error", "sftp-timeout", "cancel", "write-error", "cancel-connect"]) {
+      await t.test(mode, async () => {
+        const bytes = Buffer.alloc(10 * 1024 * 1024 - (mode === "below-threshold" ? 1 : 0), 31);
+        await writeFile(localPath, bytes);
+        const controller = new AbortController();
+        const shared = fakeSftp();
+        const isolated = fakeSftp();
+        let connected = 0, destroyed = 0, ended = 0, sharedWrites = 0, isolatedWrites = 0;
+        for (const server of [shared, isolated]) {
+          server.write = (path, buffer, start, length, pos, cb) => {
+            if (server === shared) sharedWrites++;
+            else isolatedWrites++;
+            if (mode === "cancel") controller.abort();
+            if (mode === "write-error") return cb(new Error("write failed"));
+            if (!server.files.get(path).length) server.files.set(path, Buffer.alloc(bytes.length));
+            buffer.copy(server.files.get(path), pos, start, start + length);
+            cb(null);
+          };
+        }
+        const service = setup(shared, { journalPath: join(dir, mode + ".json") });
+        const parent = service.connections.get("c1");
+        parent.sessions = new Set(mode === "no-terminal" ? [] : ["terminal"]);
+        parent.client = new EventEmitter();
+        parent.verifiedFingerprint = "verified";
+        parent.authTracker = { attempts: ["publickey"] };
+        parent.connectConfig = { host: parent.host, port: parent.port, username: parent.username };
+        if (mode !== "missing") parent.connectConfig.privateKey = Buffer.alloc(1);
+        service.knownHosts = {};
+        if (mode === "sftp-timeout") service.config = { sftpOperationTimeoutMs: 20 };
+        isolated.end = () => { ended++; };
+        service.connectClient = async (record) => {
+          connected++;
+          record.client = {
+            destroy() { destroyed++; },
+            sftp(cb) {
+              if (mode === "sftp-timeout") return;
+              if (mode === "sftp-error") cb(new Error("unavailable"));
+              else cb(null, isolated);
+            }
+          };
+          if (mode === "connect-error") throw new Error("unavailable");
+          if (mode === "cancel-connect") controller.abort();
+          return { ok: true };
+        };
+        try {
+          const result = await service.sftpUploadLocalFile({ localPath, remotePath: "/dest", signal: controller.signal });
+          const skip = ["below-threshold", "no-terminal", "missing"].includes(mode);
+          const fallback = skip || ["connect-error", "sftp-error", "sftp-timeout"].includes(mode);
+          const cancelled = mode.startsWith("cancel");
+          assert.equal(result.ok, mode === "success" || fallback);
+          if (cancelled) assert.equal(result.error.code, "sftp-upload-cancelled");
+          if (result.ok) assert.ok((fallback ? shared : isolated).files.get("/dest").equals(bytes));
+          assert.equal(connected, skip ? 0 : 1);
+          assert.equal(parent.client.listenerCount("close"), 0);
+          assert.equal(destroyed, connected);
+          assert.equal(ended, fallback || mode === "cancel-connect" ? 0 : 1);
+          assert.equal(sharedWrites > 0, fallback);
+          assert.equal(isolatedWrites > 0, !fallback && mode !== "cancel-connect");
+          const [task] = service.transferTasks.entries.values();
+          assert.equal(getEventListeners(task.controller.signal, "abort").length, 0);
+          const records = JSON.parse(await readFile(service.transferTasks.journalPath, "utf8"));
+          assert.equal(records.length, result.ok ? 0 : 1);
+          if (!result.ok) assert.equal(records[0].status, cancelled ? "cancelled" : "failed");
+        } finally { service.transferTasks.close(); }
+      });
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a dedicated connection also checks the original fingerprint if the saved host key changes", () => {
+  const service = setup(fakeSftp());
+  const original = makeKeyBlob("ssh-ed25519", 1);
+  const replacement = makeKeyBlob("ssh-ed25519", 2);
+  const record = { uploadFingerprint: keyFingerprint(original) };
+  service.knownHosts = { get: () => ({ fingerprint: keyFingerprint(replacement) }) };
+  const verify = service.makeHostVerifier(record, "example", 22, "verify");
+  assert.equal(verify(replacement), false);
+  assert.equal(verify(original), false);
+});
+
+test("interactive authentication and non-direct routes never start a second handshake", async () => {
+  const service = setup(fakeSftp());
+  let attempts = 0;
+  service.connectClient = async () => { attempts++; return { ok: false }; };
+  service.knownHosts = {};
+  const base = service.connections.get("c1");
+  const config = { host: base.host, port: base.port, username: base.username, privateKey: Buffer.alloc(1) };
+  for (const override of [
+    { authTracker: { attempts: ["publickey"], kbdSeen: true } },
+    { proxy: {} }, { proxyJump: [{}] }, { hostKeyMode: "off" }, { verifiedFingerprint: undefined },
+    { connectConfig: { ...config, agent: "agent" } },
+    { connectConfig: { ...config, password: true } }
+  ]) {
+    const parent = { ...base, connectConfig: config, verifiedFingerprint: "verified", authTracker: { attempts: ["publickey"] }, ...override };
+    assert.equal(await service.openUploadConnection(parent, new AbortController().signal), null);
+  }
+  assert.equal(attempts, 0);
+});
 
 test("failed upload preserves target and verified resume completes it", async () => {
   const dir = await mkdtemp(join(tmpdir(), "dsh-transfer-"));
@@ -263,6 +367,227 @@ test("task RPC envelopes satisfy the host wire schemas", () => {
   assert.equal(sftpTransferCancelResultSchema.safeParse({ ok: true, value: { cancelled: false } }).success, true);
 });
 
+test("upload speed measures only this attempt and resets on retry, stall and completion", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const tasks = new TransferTasks();
+  const task = tasks.start({ total: 1000000, checkpoint: 900000 });
+  const speed = () => tasks.list()[0].speed;
+  tasks.beginAttempt(task);
+  now += 1000;
+  tasks.progress(task, 901024);
+  assert.equal(speed(), 1024);
+  now += 1000;
+  tasks.progress(task, 903072);
+  assert.ok(speed() > 1024 && speed() < 2048);
+  tasks.beginAttempt(task);
+  assert.equal(speed(), 0);
+  now += 1000;
+  tasks.progress(task, 903584);
+  assert.equal(speed(), 512);
+  now += 6000;
+  assert.equal(speed(), 0);
+  for (const status of ["done", "failed", "cancelled"]) {
+    task.status = "running";
+    tasks.beginAttempt(task);
+    now += 1000;
+    tasks.progress(task, task.checkpoint + 512);
+    task.status = status;
+    assert.equal(speed(), 0);
+  }
+});
+
+test("journal writers recover dead JSON and legacy PID locks and aged incomplete locks", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dsh-lock-"));
+  const journalPath = join(dir, "tasks.json");
+  const lock = journalPath + ".lock";
+  const dead = Number(execFileSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" }));
+  const writers = [new TransferTasks({ journalPath }), new TransferTasks({ journalPath })];
+  try {
+    for (const [i, tasks] of writers.entries()) {
+      tasks.start({ identity: "server", source: "file", target: "/out" + i, partial: "/partial" + i, total: 1, digest: "x", checkpoint: 0 });
+    }
+    for (const content of [JSON.stringify({ pid: dead, token: "dead", createdAt: Date.now() }), String(dead), "", "{"]) {
+      await writeFile(lock, content, { flag: "wx" });
+      if (content.length < 2) await utimes(lock, 1, 1);
+      await Promise.all(writers.map((tasks) => tasks.persist()));
+      assert.equal(JSON.parse(await readFile(journalPath, "utf8")).length, 2);
+      await assert.rejects(stat(lock), { code: "ENOENT" });
+    }
+  } finally {
+    for (const tasks of writers) { tasks.entries.clear(); tasks.close(); }
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("live owners, EPERM and a fresh empty lock block competing writes", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "dsh-lock-live-"));
+  const journalPath = join(dir, "tasks.json");
+  const lock = journalPath + ".lock";
+  const tasks = new TransferTasks({ journalPath });
+  const kill = process.kill;
+  t.mock.method(process, "kill", (pid, signal) => {
+    if (pid === 2147483647) throw Object.assign(new Error(), { code: "EPERM" });
+    return kill(pid, signal);
+  });
+  try {
+    for (const content of ["", String(process.pid), JSON.stringify({ pid: process.pid, token: "active" }), "2147483647"]) {
+      await writeFile(lock, content, { flag: "wx" });
+      if (content) await utimes(lock, 1, 1);
+      const pending = tasks.persist();
+      await sleep(100);
+      try { assert.equal(await readFile(lock, "utf8"), content); }
+      finally { await rm(lock, { force: true }); await pending; }
+    }
+  } finally { tasks.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("journal release leaves a replacement owner's token alone", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dsh-lock-replaced-"));
+  const journalPath = join(dir, "tasks.json");
+  const lock = journalPath + ".lock";
+  const tasks = new TransferTasks({ journalPath });
+  tasks.replaceJournal = async () => {
+    const current = JSON.parse(await readFile(lock, "utf8"));
+    assert.equal(current.pid, process.pid);
+    assert.ok(current.token && Number.isFinite(current.createdAt));
+    await writeFile(lock, JSON.stringify({ ...current, token: "replacement" }));
+  };
+  try {
+    await tasks.persist();
+    assert.equal(JSON.parse(await readFile(lock, "utf8")).token, "replacement");
+  } finally { tasks.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("idle terminal keeps four writes in flight while progress is saved and cancellation is resumable", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "dsh-upload-progress-"));
+  const journalPath = join(dir, "journal.json");
+  const source = join(dir, "file");
+  const bytes = Buffer.alloc(12 * 32768, 23);
+  const prefix = 8 * 32768;
+  const sftp = fakeSftp({ fail: false });
+  const service = setup(sftp, { journalPath });
+  service.connections.get("c1").sessions = new Set(["idle"]);
+  const saves = t.mock.method(service.transferTasks, "persist");
+  const held = [];
+  const write = sftp.write;
+  sftp.write = (...args) => {
+    if (args[4] >= prefix) held.push(args[5]);
+    else write(...args);
+  };
+  const controller = new AbortController();
+  await writeFile(source, bytes);
+  const upload = service.sftpUploadLocalFile({ localPath: source, remotePath: "/dest", signal: controller.signal });
+  try {
+    for (let i = 0; i < 200 && held.length < 4; i++) await sleep(10);
+    assert.equal(held.length, 4);
+    const [live] = (await service.sftpTransferList({})).value.transfers;
+    assert.equal(live.status, "running");
+    assert.equal(live.sent, prefix);
+    assert.equal(live.total, bytes.length);
+    assert.equal(saves.mock.callCount(), 1, "only the initial save for eight quick acknowledgements");
+    for (let i = 0; i < 200 && saves.mock.callCount() < 2; i++) await sleep(25);
+    await service.transferTasks.writeQueue;
+    const [running] = JSON.parse(await readFile(journalPath, "utf8"));
+    assert.equal(running.status, "running");
+    assert.equal(running.checkpoint, prefix, "flush even when acknowledgements have paused");
+    controller.abort();
+    assert.equal((await upload).error.code, "sftp-upload-cancelled");
+    const [cancelled] = JSON.parse(await readFile(journalPath, "utf8"));
+    assert.equal(cancelled.status, "cancelled");
+    assert.equal(cancelled.checkpoint, prefix);
+    assert.equal(saves.mock.callCount(), 3);
+    sftp.write = write;
+    const restarted = setup(sftp, { journalPath });
+    const [task] = (await restarted.sftpTransferList({})).value.transfers;
+    assert.equal(task.status, "cancelled");
+    assert.equal(task.sent, prefix);
+    const result = await restarted.sftpUploadLocalFile({ localPath: source, remotePath: "/dest", resumeId: task.id });
+    assert.equal(result.value.startOffset, prefix);
+    assert.deepEqual(sftp.files.get("/dest"), bytes);
+    assert.deepEqual(JSON.parse(await readFile(journalPath, "utf8")), []);
+    restarted.transferTasks.close();
+  } finally {
+    controller.abort();
+    for (const cb of held) cb(null);
+    await upload;
+    service.transferTasks.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("byte threshold coalesces progress behind the journal lock and preserves the final state", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "dsh-upload-lock-"));
+  const journalPath = join(dir, "journal.json");
+  const tasks = new TransferTasks({ journalPath });
+  const saves = t.mock.method(tasks, "persist");
+  const block = 4 * 1024 * 1024;
+  const task = tasks.start({ identity: "server", source: "file", target: "/out", partial: "/partial", total: 4 * block, digest: "x", checkpoint: 0 });
+  try {
+    await tasks.persist();
+    await writeFile(journalPath + ".lock", String(process.pid), { flag: "wx" });
+    for (let sent = 32768; sent <= 3 * block; sent += 32768) tasks.progress(task, sent);
+    assert.equal(saves.mock.callCount(), 2, "only one background save may be pending");
+    assert.equal(task.sent, 3 * block);
+    await sleep(60);
+    assert.equal(JSON.parse(await readFile(journalPath, "utf8"))[0].checkpoint, 0);
+    // Fail after the running snapshot was taken but before its rename finishes.
+    const replace = tasks.replaceJournal.bind(tasks);
+    let final;
+    t.mock.method(tasks, "replaceJournal", (records) => {
+      assert.equal(records[0].status, "running");
+      task.status = "failed";
+      final = tasks.persist();
+      return replace(records);
+    }, { times: 1 });
+    await rm(journalPath + ".lock");
+    await tasks.writeQueue;
+    await final;
+    const [record] = JSON.parse(await readFile(journalPath, "utf8"));
+    assert.equal(record.status, "failed");
+    assert.equal(record.checkpoint, 3 * block);
+    assert.equal(saves.mock.callCount(), 3);
+  } finally { tasks.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a process exiting without a final save leaves a verified resumable prefix", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dsh-interrupted-upload-"));
+  const journalPath = join(dir, "journal.json");
+  const source = join(dir, "file");
+  const prefix = 4 * 1024 * 1024;
+  const bytes = Buffer.alloc(prefix + 32768, 17);
+  const sftp = fakeSftp({ fail: false });
+  const service = setup(sftp, { journalPath });
+  try {
+    await writeFile(source, bytes);
+    const values = {
+      identity: transferConnectionIdentity(service.connections.get("c1")), source, target: "/dest",
+      partial: "/partial", total: bytes.length, digest: createHash("sha256").update(bytes).digest("hex"), checkpoint: 0
+    };
+    // Exit with a running record and one more acknowledged, unsaved block.
+    execFileSync(process.execPath, ["--input-type=module", "-e", `
+      import { TransferTasks } from ${JSON.stringify(new URL("../src/transfer-tasks.js", import.meta.url).href)};
+      const tasks = new TransferTasks({ journalPath: process.argv[1] });
+      const task = tasks.start(JSON.parse(process.argv[2]));
+      await tasks.persist();
+      tasks.progress(task, ${prefix});
+      await tasks.writeQueue;
+      tasks.progress(task, task.total);
+      process.exit(0);
+    `, journalPath, JSON.stringify(values)]);
+    const [record] = JSON.parse(await readFile(journalPath, "utf8"));
+    assert.equal(record.status, "running");
+    assert.equal(record.checkpoint, prefix);
+    const [task] = (await service.sftpTransferList({})).value.transfers;
+    assert.equal(task.status, "failed");
+    assert.equal(task.sent, prefix);
+    sftp.files.set(values.partial, Buffer.from(bytes));
+    const result = await service.sftpUploadLocalFile({ localPath: source, remotePath: "/dest", resumeId: task.id });
+    assert.equal(result.value.startOffset, prefix);
+    assert.deepEqual(sftp.files.get("/dest"), bytes);
+    assert.deepEqual(JSON.parse(await readFile(journalPath, "utf8")), []);
+  } finally { service.transferTasks.close(); await rm(dir, { recursive: true, force: true }); }
+});
 
 test("unfinished upload survives process restart and resumes on the same server", async () => {
   const dir = await mkdtemp(join(tmpdir(), "dsh-transfer-journal-"));
@@ -275,6 +600,8 @@ test("unfinished upload survives process restart and resumes on the same server"
     const old = [...first.transferTasks.entries.values()][0];
     assert.ok(old.checkpoint > 0); assert.ok(sftp.files.has(old.partial));
     const journal = await readFile(journalPath, "utf8");
+    assert.equal(JSON.parse(journal)[0].status, "failed");
+    assert.equal(JSON.parse(journal)[0].checkpoint, old.checkpoint);
     assert.ok(journal.includes(old.id)); assert.doesNotMatch(journal, /password|privateKey/i);
     if (process.platform !== "win32") assert.equal((await stat(journalPath)).mode & 0o077, 0);
     const second = setup(sftp, { journalPath, id: "new-connection" });
@@ -339,7 +666,7 @@ test("concurrent journals merge independent records without exposing active work
   } finally { first.close(); second.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test("cleanup cannot claim a task another runtime has resumed", async () => {
+test("rejected cleanup and resume cannot poison later checkpoints or overwrite another owner", async () => {
   const dir = await mkdtemp(join(tmpdir(), "dsh-transfer-race-"));
   const journalPath = join(dir, "journal.json"); const source = join(dir, "file"); const sftp = fakeSftp();
   try {
@@ -353,6 +680,16 @@ test("cleanup cannot claim a task another runtime has resumed", async () => {
     const result = await second.sftpTransferDiscard({ connectionId: "second", id: task.id });
     assert.equal(result.ok, false);
     assert.match(result.error.message, /active in another DSH process/);
+    const conflict = await second.sftpUploadLocalFile({ localPath: source, remotePath: "/dest", resumeId: task.id });
+    assert.match(conflict.error.message, /active in another DSH process/);
+    const independent = second.transferTasks.start({ identity: "server", source, target: "/other", partial: "/other.tmp", total: 4194304, digest: "x", checkpoint: 0 });
+    second.transferTasks.progress(independent, independent.total);
+    await second.transferTasks.writeQueue;
+    const records = JSON.parse(await readFile(journalPath, "utf8"));
+    assert.equal(records.find((item) => item.id === task.id).ownerToken, first.transferTasks.ownerToken);
+    assert.equal(records.find((item) => item.id === independent.id).checkpoint, independent.total);
+    independent.status = "done";
+    await second.transferTasks.persist();
     assert.equal(sftp.files.has(task.partial), true);
     task.status = "failed"; await first.transferTasks.persist();
     first.transferTasks.close(); second.transferTasks.close();

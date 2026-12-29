@@ -1,4 +1,4 @@
-import { setTimeout } from "node:timers/promises";
+import timers from "node:timers/promises";
 
 export const INTERACTIVE_UPLOAD_CHUNK_BYTES = 32 * 1024;
 const INPUT_QUIET_MS = 75;
@@ -10,14 +10,23 @@ export function noteTerminalInput(connection) {
   if (connection) lastInput.set(connection, performance.now());
 }
 
+/** Keep the pipeline window bounded so new input can take priority mid-upload. */
 export function hasInteractiveTerminal(connection) {
   return (connection?.sessions?.size ?? 0) > 0;
 }
 
-/** Keep one upload write in flight per interactive transport across all transfers. */
+function quietUntil(connection) {
+  return (lastInput.get(connection) ?? -Infinity) + INPUT_QUIET_MS;
+}
+
+export function hasRecentTerminalInput(connection) {
+  return hasInteractiveTerminal(connection) && performance.now() < quietUntil(connection);
+}
+
+/** Only writes arriving during typing join the per-connection queue. */
 export async function scheduleUploadWrite(connection, signal, write) {
   signal?.throwIfAborted();
-  if (!hasInteractiveTerminal(connection)) return write();
+  if (!hasRecentTerminalInput(connection)) return write();
   const previous = writes.get(connection);
   /** @type {() => void} */
   let release;
@@ -29,9 +38,9 @@ export async function scheduleUploadWrite(connection, signal, write) {
     for (;;) {
       signal?.throwIfAborted();
       const now = performance.now();
-      const wait = Math.min(deadline - now, (lastInput.get(connection) ?? -Infinity) + INPUT_QUIET_MS - now);
-      if (wait < 1) break;
-      await setTimeout(Math.ceil(wait), undefined, { signal });
+      const wait = Math.min(deadline, quietUntil(connection)) - now;
+      if (wait <= 0) break;
+      await timers.setTimeout(Math.ceil(wait), undefined, { signal });
     }
     return await write();
   } finally {

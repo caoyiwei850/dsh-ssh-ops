@@ -154,11 +154,17 @@ console.log("sftp files ui: editor policy, favorites store, filter and JSX wirin
     const { SshFiles } = createRequire(import.meta.url)(bundle);
     const { createRoot } = await import("react-dom/client");
     const uploaded = [];
+    let finishUpload;
     const resumed = [];
     const existingNames = ["a.txt", "b.txt", "existing-only.txt"];
     const api = {
       list: async () => ({ connections: [] }),
-      sftpTransferList: async () => ({ transfers: [{ id: "pending", connectionId: "other", source: "agent.txt", target: "/out", status: "failed" }] }),
+      sftpTransferList: async () => ({ transfers: [
+        { id: "pending", connectionId: "other", source: "agent.txt", target: "/out", status: "failed", sent: 32768, total: 131072 },
+        { id: "live", connectionId: "test", source: "live.txt", target: "/live", status: "running", sent: 65536, total: 131072, speed: 16384 },
+        { id: "idle", connectionId: "test", source: "idle.txt", target: "/idle", status: "running", sent: 0, total: 1024, speed: 0 },
+        { id: "done", connectionId: "test", source: "done.txt", target: "/done", status: "done", sent: 1024, total: 1024, speed: 2048 }
+      ] }),
       sftpTransferResume: async (...args) => { resumed.push(args); },
       sftpList: async (_id, path) => ({
         path,
@@ -166,7 +172,13 @@ console.log("sftp files ui: editor policy, favorites store, filter and JSX wirin
           ? [{ name: "docs", isDirectory: true, mode: 0o040755 }]
           : existingNames.map((name) => ({ name, mode: 0o100644, size: 1, mtime: 0 }))
       }),
-      sftpUploadFile: async (_id, path, _file, _progress, _signal, options) => { uploaded.push([path, options.overwrite]); }
+      sftpUploadFile: async (_id, path, _file, progress, _signal, options) => {
+        uploaded.push([path, options.overwrite]);
+        if (uploaded.length === 1) {
+          progress(512);
+          await new Promise((resolve) => { finishUpload = resolve; });
+        }
+      }
     };
     await act(async () => {
       root = createRoot(document.getElementById("root"));
@@ -189,17 +201,24 @@ console.log("sftp files ui: editor policy, favorites store, filter and JSX wirin
     assert.equal(directoryPickerOpened, true);
     assert.equal(menu.open, false);
     Object.defineProperty(input, "files", { value: ["a.txt", "b.txt", "new.txt"].map((name) => ({
-      name, size: 1, webkitRelativePath: `docs/${name}`
+      name, size: 1024, webkitRelativePath: `docs/${name}`
     })) });
     await act(async () => input.dispatchEvent(new window.Event("change", { bubbles: true })));
     assert.deepEqual(uploaded, []);
     assert.match(document.querySelector('[role="dialog"]').textContent, /\/docs\/a\.txt/);
     await act(async () => document.querySelector('[role="dialog"] input').click());
     await act(async () => [...document.querySelectorAll('[role="dialog"] button')].find((button) => button.textContent === "保留两份").click());
+    const center = () => document.querySelector('section[aria-label="传输任务"]');
+    assert.match(center().textContent, /512 B \/ 3\.0 KB · .+\/s · 剩余约 \d+s/);
+    await act(async () => finishUpload());
     assert.deepEqual(uploaded, [["/docs/a (1).txt", false], ["/docs/b (1).txt", false], ["/docs/new.txt", false]]);
     assert.equal(document.querySelector('[role="dialog"]'), null);
-    const center = () => document.querySelector('section[aria-label="传输任务"]');
     assert.match(center().textContent, /agent\.txt/);
+    assert.match(center().textContent, /32\.0 KB \/ 128\.0 KB · 25%/);
+    assert.match(center().textContent, /64\.0 KB \/ 128\.0 KB · 50% · 16\.0 KB\/s · 剩余约 4s/);
+    assert.doesNotMatch(center().textContent, /NaN|Infinity|2\.0 KB\/s/);
+    assert.equal(center().textContent.match(/剩余约/g)?.length, 1);
+    assert.equal(center().querySelector('progress[aria-label="AI 上传任务"]').position, 0.5);
     assert.match(center().textContent, /3 个文件/);
     await act(async () => [...center().querySelectorAll("button")].find((button) => button.textContent === "续传").click());
     assert.deepEqual(resumed, [["other", "pending"]], "resume uses the task’s connection, not the browsed server");

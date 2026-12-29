@@ -222,7 +222,7 @@ export const TYPERT = {
           { name: "SftpTransferListRequest", declaration: "export interface SftpTransferListRequest { readonly connectionId?: string; }" },
           { name: "SftpTransferResumeRequest", declaration: "export interface SftpTransferResumeRequest { readonly connectionId: string; readonly id: string; }" },
           { name: "SftpTransferResumeResult", declaration: "export type SftpTransferResumeResult = SshResult<{ taskId: string }>;" },
-          { name: "SftpTransferListResult", declaration: "export type SftpTransferListResult = SshResult<{ transfers: Array<{ id: string; connectionId: string | null; server?: string; source: string; target: string; status: 'running' | 'done' | 'failed' | 'cancelled'; total: number; sent: number; error: string }> }>;" },
+          { name: "SftpTransferListResult", declaration: "export type SftpTransferListResult = SshResult<{ transfers: Array<{ id: string; connectionId: string | null; server?: string; source: string; target: string; status: 'running' | 'done' | 'failed' | 'cancelled'; total: number; sent: number; speed?: number; error: string }> }>;" },
           { name: "SftpTransferCancelRequest", declaration: "export interface SftpTransferCancelRequest { readonly connectionId: string; readonly id: string; }" },
           { name: "SftpTransferDiscardResult", declaration: "export type SftpTransferDiscardResult = SshResult<{ discarded: boolean }>;" },
           { name: "SftpTransferCancelResult", declaration: "export type SftpTransferCancelResult = SshResult<{ cancelled: boolean }>;" },

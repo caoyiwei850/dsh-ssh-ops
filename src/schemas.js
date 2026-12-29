@@ -715,7 +715,7 @@ export const sftpRenameResultSchema = resultSchema(
 export const sftpTransferListRequestSchema = z.object({ connectionId: z.string().min(1).optional() });
 export const sftpTransferListResultSchema = resultSchema(z.object({ transfers: z.array(z.object({
   id: z.string(), connectionId: z.string().nullable(), server: z.string().optional(), source: z.string(), target: z.string(),
-  status: z.enum(["running", "done", "failed", "cancelled"]), total: z.number(), sent: z.number(), error: z.string()
+  status: z.enum(["running", "done", "failed", "cancelled"]), total: z.number(), sent: z.number(), speed: z.number().nonnegative().optional(), error: z.string()
 })) }));
 export const sftpTransferCancelRequestSchema = z.object({ connectionId: z.string().min(1), id: z.string().min(1) });
 export const sftpTransferResumeRequestSchema = sftpTransferCancelRequestSchema;

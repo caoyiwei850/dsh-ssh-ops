@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { findReusableProfileConnection } from "../profile-connection.js";
 import { readRemoteDigest } from "../sftp-remote-digest.js";
-import { hasInteractiveTerminal, INTERACTIVE_UPLOAD_CHUNK_BYTES, scheduleUploadWrite } from "../ssh-upload-scheduling.js";
+import { hasRecentTerminalInput, INTERACTIVE_UPLOAD_CHUNK_BYTES, scheduleUploadWrite } from "../ssh-upload-scheduling.js";
 import { hashTransferStream } from "../transfer-tasks.js";
 import {
   STREAM_ROUTE_PREFIX,
@@ -430,7 +430,7 @@ export class StreamRouteMethods {
     // pause the request while the SFTP window is full, resume on drain.
     req.on("data", (chunk) => {
       bytes += chunk.length;
-      if (!hasInteractiveTerminal(prepared.connection)) {
+      if (!hasRecentTerminalInput(prepared.connection)) {
         if (!out.write(chunk)) req.pause();
         return;
       }

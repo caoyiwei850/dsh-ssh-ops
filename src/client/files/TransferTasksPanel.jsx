@@ -5,6 +5,12 @@ import { deleteDownloadCheckpoint, withDownloadLock } from "../download-checkpoi
 import { formatSize } from "./helpers.js";
 import { filesStyles } from "./styles.js";
 
+function transferRate({ status, sent, total, speed }) {
+  if (status !== "running" || !Number.isFinite(speed) || speed <= 0) return "";
+  const eta = total > sent ? ` · ${t("剩余约")} ${Math.ceil((total - sent) / speed)}s` : "";
+  return ` · ${formatSize(Math.round(speed))}/s${eta}`;
+}
+
 export function TransferTasksPanel({
   api,
   direction,
@@ -50,7 +56,8 @@ export function TransferTasksPanel({
         const canRetry = task.status === "failed" || task.status === "cancelled";
         return <div key={task.id} style={filesStyles.uploadProgress} role="status">
           <span title={task.id}>{t("AI 上传任务")} · {task.source.split(/[\\/]/).pop()} → {task.target} · {task.server && `${task.server} · `}{task.status === "running" ? t("进行中") : task.status === "done" ? t("已完成") : task.status === "cancelled" ? t("已取消") : t("失败")} {task.error}</span>
-          {task.status === "running" && <progress value={task.sent} max={Math.max(task.total, 1)} />}
+          {task.total > 0 && task.status !== "done" && <span>{formatSize(task.sent)} / {formatSize(task.total)} · {Math.floor(task.sent / task.total * 100)}%{transferRate(task)}</span>}
+          {task.status === "running" && <progress aria-label={t("AI 上传任务")} value={task.sent > 0 && task.sent < task.total ? task.sent : undefined} max={Math.max(task.total, 1)} />}
           {task.status === "running" && task.connectionId && typeof api.sftpTransferCancel === "function" && <button style={filesStyles.btnTiny} onClick={() => onAgentTaskAction(task, api.sftpTransferCancel)}>{t("取消")}</button>}
           {canRetry && !task.connectionId && <span>{t("连接原服务器后可继续此上传")}</span>}
           {canRetry && task.connectionId && typeof api.sftpTransferResume === "function" && <button style={filesStyles.btnTiny} disabled={agentActionId === task.id} onClick={() => onAgentTaskAction(task, api.sftpTransferResume)}>{t("续传")}</button>}
@@ -61,7 +68,7 @@ export function TransferTasksPanel({
       })}
       {tasks.filter((task) => direction === "all" || task.kind === direction).map((task) => <div key={task.id} style={filesStyles.uploadProgress} role="status">
         <span>{task.kind === "upload" ? t("上传") : t("下载")} · {task.name} · {task.server && `${task.server} · `}{task.status === "running" ? (task.resuming ? t("正在验证并续传…") : task.verifying ? t("正在计算远端校验值…") : task.writing ? t("远端写入中") : t("进行中")) : task.status === "done" ? t("已完成") : task.status === "cancelled" ? t("已取消") : t("失败")} {task.skipped > 0 && t(`已跳过 ${task.skipped} 个文件`)} {task.error || ""}</span>
-        {task.status === "running" && !task.verifying && !task.resuming && task.kind === "download" && task.speed > 0 && <span>{formatSize(task.sent)}{task.total != null ? ` / ${formatSize(task.total)}` : ""} · {formatSize(task.speed)}/s{task.total != null && task.sent < task.total ? ` · ${t("剩余约")} ${Math.ceil((task.total - task.sent) / task.speed)}s` : ""}</span>}
+        {task.status === "running" && !task.verifying && !task.resuming && task.speed > 0 && <span>{formatSize(task.sent)}{task.total != null ? ` / ${formatSize(task.total)}` : ""}{transferRate(task)}</span>}
         {task.status === "running" && (task.verifying || task.resuming
           ? <><progress aria-label={t("正在计算远端校验值…")} value={task.verification?.total > 0 ? Math.min(task.verification.bytes, task.verification.total) : undefined} max={task.verification?.total || 1} />
             {task.verification?.total > 0 && <span>{formatSize(task.verification.bytes)} / {formatSize(task.verification.total)}</span>}</>

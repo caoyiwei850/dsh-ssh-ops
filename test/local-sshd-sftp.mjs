@@ -156,6 +156,30 @@ try {
   assert.deepEqual(await call(sftp, "readFile", "/agent-upload.bin"), payload);
   assert.equal((await service.sftpTransferList({ connectionId: "local-ssh" })).value.transfers[0].status, "done");
   await call(sftp, "unlink", "/agent-upload.bin");
+  // A saved direct profile can authenticate a second transport without
+  // publishing a connection or opening SFTP on the interactive transport.
+  proxyJump = [];
+  let known;
+  diagnosticService.knownHosts = { get: () => known, record: async (_host, _port, key) => { known = key; } };
+  diagnosticService.transferTasks = new TransferTasks();
+  const connected = await diagnosticService.profileConnect({ profileId: "fixture" });
+  assert.equal(connected.ok, true);
+  const interactive = diagnosticService.connections.get(connected.value.connectionId);
+  interactive.sessions.add("terminal");
+  try {
+    const large = Buffer.alloc(10 * 1024 * 1024, 37);
+    writeFileSync(input, large);
+    const result = await diagnosticService.sftpUploadLocalFile({ connectionId: interactive.id, localPath: input, remotePath: "/large.bin" });
+    assert.equal(result.ok, true, result.error?.code);
+    assert.ok(interactive.sftp === null, "the interactive SFTP channel was not used");
+    assert.equal(diagnosticService.connections.size, 1);
+    assert.equal(diagnosticService.activeConnectionId, interactive.id);
+    assert.ok((await call(sftp, "readFile", "/large.bin")).equals(large));
+    await call(sftp, "unlink", "/large.bin");
+  } finally {
+    interactive.sessions.clear();
+    await diagnosticService.disconnect({ connectionId: interactive.id });
+  }
   const moved = await service.moveSftpToTrash("local-ssh", "/seed.txt");
   assert.equal(moved.ok, true, moved.error?.message);
   assert.equal(String(await call(sftp, "readFile", moved.value.trashPath)), "seeded\n");

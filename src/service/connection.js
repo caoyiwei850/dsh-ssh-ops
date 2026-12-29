@@ -255,10 +255,11 @@ export class ConnectionMethods {
         const presented = keyFingerprint(key);
         const known = this.knownHosts?.get(host, port);
         const verdict = decideHostKey({ mode, known, presentedFingerprint: presented, algorithm });
-        if (!verdict.accept) {
+        if (!verdict.accept || (state.uploadFingerprint && presented !== state.uploadFingerprint)) {
           state.hostKeyMismatch = { reason: verdict.reason, host, port, mode, expected: verdict.expected, got: verdict.got ?? presented };
           return false;
         }
+        state.verifiedFingerprint = presented;
         if (verdict.record) {
           state.hostKeyToRecord = { host, port, fingerprint: verdict.record.fingerprint, algorithm: verdict.record.algorithm };
         }
@@ -297,6 +298,60 @@ export class ConnectionMethods {
       return fail("host-key-mismatch", t(`host key for ${where} changed (mode ${m.mode}). Expected SHA256:${m.expected}; presented SHA256:${m.got}. This may be a man-in-the-middle or a re-provisioned server. Verify it out of band; if legitimate, use "忘记主机指纹" and reconnect.`));
     }
     return fail("host-key-error", `host key verification error for ${where} (mode ${m.mode}): ${m.message ?? m.reason}`);
+  }
+
+  /** A private, single-attempt transport. Never register it or attach reconnect handlers. */
+  async openUploadConnection(parent, signal) {
+    const { connectConfig: config, host, port, username, profileId, authTracker, verifiedFingerprint } = parent;
+    if (!config || !verifiedFingerprint || !this.knownHosts || parent.hostKeyMode === "off" ||
+        parent.dead || parent.closing || parent.proxy || parent.proxyJump?.length || parent.hops?.length ||
+        parent.bannerRepair || parent.legacyAlgorithms || config.sock || config.agent || config.agentForward ||
+        config.host !== host || config.port !== port || config.username !== username ||
+        authTracker?.kbdSeen || authTracker?.partialSuccesses || parent.kbdFallbackTried) return null;
+    const method = authTracker?.attempts?.at(-1);
+    const keyOnly = method === "publickey" && config.privateKey && config.password === undefined;
+    const savedPassword = method === "password" && profileId && config.password && config.privateKey === undefined;
+    if (!keyOnly && !savedPassword) return null;
+
+    const record = {
+      host, port, username, profileId, proxyRevision: parent.proxyRevision,
+      uploadFingerprint: verifiedFingerprint, hostKeyMode: "verify",
+      connectConfig: { ...config }, authTracker: createAuthTracker(), kbdFallbackTried: true,
+      proxyJump: [], hops: [], sessions: new Set(), client: null, sftp: null, closing: false
+    };
+    const originalClient = parent.client;
+    const onDisconnect = () => { if (parent.closing) close(); };
+    const close = () => {
+      if (record.closing) return;
+      record.closing = true;
+      signal.removeEventListener("abort", close);
+      originalClient?.off?.("close", onDisconnect);
+      try { record.sftp?.end(); } catch {}
+      try {
+        if (record.client?.destroy) record.client.destroy();
+        else record.client?.end();
+      } catch {}
+    };
+    originalClient?.once?.("close", onDisconnect);
+    signal.addEventListener("abort", close, { once: true });
+    try {
+      signal.throwIfAborted();
+      const connected = await this.sftpDeadline(this.connectClient(record, 0, undefined, signal), signal);
+      if (!connected.ok || record.closing || parent.closing) throw new Error();
+      record.sftp = await this.sftpDeadline(new Promise((resolve, reject) => {
+        record.client.sftp((error, channel) => {
+          if (record.closing) { try { channel?.end(); } catch {} }
+          if (error) reject(error);
+          else resolve(channel);
+        });
+      }), signal);
+      if (!record.sftp || record.closing || parent.closing) throw new Error();
+      return { connection: record, close };
+    } catch {
+      close();
+      signal.throwIfAborted();
+      return null;
+    }
   }
 
   /**
@@ -499,6 +554,7 @@ export class ConnectionMethods {
           // ssh2 owns the socket from here; cancellation goes through client.end().
           record.pendingSocket = undefined;
           this.attachHostVerifier(config, record, record.host, record.port, record.hostKeyMode);
+          if (record.uploadFingerprint && !config.hostVerifier) throw new Error("Host verifier unavailable");
           if (diagnostic && config.hostVerifier) {
             const verify = config.hostVerifier;
             config.hostVerifier = (key) => {
@@ -516,6 +572,7 @@ export class ConnectionMethods {
         else await this.persistFirstSeenHostKey(record);
         return { ok: true };
       } catch (error) {
+        if (record.uploadFingerprint) return { ok: false, error: fail("connect-failed", "Upload connection unavailable") };
         // Host-key TOFU rejection is never transient: surface it, don't retry.
         if (record.hostKeyMismatch) {
           for (const hop of record.hops) { try { hop.end(); } catch {} }
