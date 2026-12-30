@@ -122,6 +122,13 @@ jobs:
           test "${GITHUB_REF_NAME#v}" = "$(node -p "require('./package.json').version")"
       - name: Install, test, and package release assets
         run: npm ci && npm run build && npm test && npm run pack:release
+      - name: Verify release target and compute asset checksums
+        run: |
+          test "$(git ls-remote origin "refs/tags/$GITHUB_REF_NAME" "refs/tags/$GITHUB_REF_NAME^{}" | tail -1 | cut -f1)" = "$GITHUB_SHA"
+          cd release
+          base="dsh-ssh-ops-${GITHUB_REF_NAME#v}"
+          sha256sum "$base.tgz" "$base.zip" > "$base.sha256"
+          sha256sum --check "$base.sha256"
       - name: Publish the exact packaged tarball to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -130,4 +137,11 @@ jobs:
       - name: Create GitHub Release with the same tarball and source archive
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" release/*.tgz release/*.zip --generate-notes
+        run: |
+          notes=".github/releases/$GITHUB_REF_NAME.md"
+          args=(--generate-notes)
+          if [[ -f "$notes" ]]; then
+            tail -n +3 "$notes" > "$RUNNER_TEMP/release-body.md"
+            args=(--title "$(head -n 1 "$notes")" --notes-file "$RUNNER_TEMP/release-body.md")
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag release/*.tgz release/*.zip release/*.sha256 "${args[@]}"

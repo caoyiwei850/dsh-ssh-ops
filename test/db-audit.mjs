@@ -6,6 +6,13 @@ import { DbAudit } from "../src/service/db-audit.js";
 import { registerDbTools } from "../src/tools/db.js";
 import { dbAuditResultSchema, dbListConnectionsResultSchema } from "../src/schemas.js";
 
+// Node 20 has no built-in SQLite. Keep the driver-independent tests active.
+const hasSqlite = await import("node:sqlite").then(() => true, error => {
+  if (error.code !== "ERR_UNKNOWN_BUILTIN_MODULE") throw error;
+  return false;
+});
+const sqliteTest = hasSqlite ? test : test.skip;
+
 function fixture(t) {
   const service = new DatabaseMethods();
   service.dbOps = new DbOpsManager(service);
@@ -23,7 +30,7 @@ function fixture(t) {
   return { service, tools, tables };
 }
 
-test("SQLite: agent creates a read-only connection, operator toggles it, logs span two chats", async t => {
+sqliteTest("SQLite: agent creates a read-only connection, operator toggles it, logs span two chats", async t => {
   const { service, tools, tables } = fixture(t);
   const exec = { agent: { session: { id: "chat-1" } } };
   const { dbConnectionId } = await tools.db_connect.execute({ type: "sqlite", database: ":memory:", via_ssh: "no", readOnly: false }, exec);
@@ -74,7 +81,7 @@ test("read-only Redis, MongoDB and transaction guards apply before dispatch", as
   ops.dbConnections.clear();
 });
 
-test("shared one-shot grants are atomic, expire before dispatch and never cover a transaction", async t => {
+sqliteTest("shared one-shot grants are atomic, expire before dispatch and never cover a transaction", async t => {
   const { service, tools } = fixture(t);
   const { dbConnectionId } = (await service.dbConnect({ type: "sqlite", database: ":memory:", environment: "production" })).value;
   const mode = duration => service.dbSetMode({ dbConnectionId, readOnly: false, duration });
@@ -98,7 +105,7 @@ test("shared one-shot grants are atomic, expire before dispatch and never cover 
   }
 });
 
-test("chat binding blocks wrong targets, new connections and transaction dispatch even after disconnect", async t => {
+sqliteTest("chat binding blocks wrong targets, new connections and transaction dispatch even after disconnect", async t => {
   const { service, tools } = fixture(t);
   const connect = async () => (await service.dbConnect({ type: "sqlite", database: ":memory:" })).value.dbConnectionId;
   const a = await connect(), b = await connect();
@@ -118,7 +125,7 @@ test("chat binding blocks wrong targets, new connections and transaction dispatc
   assert.equal((await tools.db_query.execute(query, exec)).rowCount, 1);
 });
 
-test("bulk mutation checks ignore quoted, commented and nested WHERE; AI cannot confirm", async t => {
+sqliteTest("bulk mutation checks ignore quoted, commented and nested WHERE; AI cannot confirm", async t => {
   const { service, tools } = fixture(t);
   const { dbConnectionId } = (await service.dbConnect({ type: "sqlite", database: ":memory:", readOnly: false })).value;
   const run = (sql, confirmed = false) => service.dbExecute({ dbConnectionId, sql, confirmed });
@@ -135,7 +142,7 @@ test("bulk mutation checks ignore quoted, commented and nested WHERE; AI cannot 
   assert.equal((await run("DELETE FROM items", true)).value.affectedRows, 1);
 });
 
-test("isolated SQLite probe inspects metadata without creating files or exposing a live connection", async t => {
+sqliteTest("isolated SQLite probe inspects metadata without creating files or exposing a live connection", async t => {
   const { service } = fixture(t);
   const input = { name: "test", type: "sqlite", database: ":memory:" };
   const check = await service.dbTest(input);
@@ -158,7 +165,7 @@ test("query abort belongs to one connection, chat and request; cleanup always ru
   assert.equal(service.dbQueries.size, 0);
 });
 
-test("one-shot change notification and constant or broad predicates", async t => {
+sqliteTest("one-shot change notification and constant or broad predicates", async t => {
   const { service, tools } = fixture(t);
   const { dbConnectionId } = (await service.dbConnect({ type: "sqlite", database: ":memory:" })).value;
   await service.dbSetMode({ dbConnectionId, readOnly: false, duration: "once" });
@@ -170,7 +177,7 @@ test("one-shot change notification and constant or broad predicates", async t =>
   assert.equal((await changed).value.connections[0].readOnly, true);
 });
 
-test("expired transaction remains visible and can be rolled back but cannot commit", async t => {
+sqliteTest("expired transaction remains visible and can be rolled back but cannot commit", async t => {
   const { service } = fixture(t);
   const { dbConnectionId } = (await service.dbConnect({ type: "sqlite", database: ":memory:" })).value;
   const ops = service.dbOps;
@@ -188,7 +195,7 @@ test("expired transaction remains visible and can be rolled back but cannot comm
   assert.deepEqual(calls, ["ROLLBACK"]);
 });
 
-test("watch cleanup on cancellation, replacement, disconnect and transport loss", async t => {
+sqliteTest("watch cleanup on cancellation, replacement, disconnect and transport loss", async t => {
   const { service } = fixture(t);
   for (const cause of ["abort", "empty", "disconnect", "loss"]) {
     const { dbConnectionId } = (await service.dbConnect({ type: "sqlite", database: ":memory:" })).value;
@@ -210,7 +217,7 @@ test("watch cleanup on cancellation, replacement, disconnect and transport loss"
   }
 });
 
-test("SQLite enforces query_only between writes and restores it after errors", async t => {
+sqliteTest("SQLite enforces query_only between writes and restores it after errors", async t => {
   const { service } = fixture(t);
   const { dbConnectionId } = (await service.dbConnect({ type: "sqlite", database: ":memory:" })).value;
   const db = service.dbOps.getRecord(dbConnectionId).client;
@@ -225,7 +232,7 @@ test("SQLite enforces query_only between writes and restores it after errors", a
   }
 });
 
-test("temporary SSH history identity survives reconnect; concurrent chats can reuse a query ID", async t => {
+sqliteTest("temporary SSH history identity survives reconnect; concurrent chats can reuse a query ID", async t => {
   const { service } = fixture(t);
   const { dbConnectionId } = (await service.dbConnect({ type: "sqlite", database: ":memory:" })).value;
   service.connections = new Map();
