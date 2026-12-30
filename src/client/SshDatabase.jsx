@@ -11,13 +11,34 @@ const { useEffect, useState, useRef, useCallback } = React;
 import { isSqlDriver, typeColor, typeLabel, typeMeta } from "./database/helpers.js";
 import { dbStyles } from "./database/styles.js";
 import { ConnectForm } from "./database/ConnectForm.jsx";
-import { QueryPane } from "./database/QueryPane.jsx";
+import { QueryTabs } from "./database/QueryTabs.jsx";
 
-export function SshDatabase({ api }) {
+import { DbStatus, Environment } from "./database/DbStatus.jsx";
+import { AuditPane } from "./database/AuditPane.jsx";
+
+function explainFailure(message) {
+  if (/sshOps\/db\w+.*HTTP 404/i.test(message)) return t("数据库接口未加载，请完全退出并重新打开 DSH。操作未确认生效。");
+  if (/Target changed/.test(message)) return t("数据库目标已变更，请重新输入密码后测试");
+  if (/Finish pending writes/.test(message)) return t("请先结束写入或回滚未提交的事务");
+  if (/timeout|timed out|deadline/i.test(message)) return t("连接或查询超时，请检查网络和超时设置") + " · " + message;
+  if (/access denied|permission denied|unauthorized|authentication|password failed|not authorized|wrongpass|insufficient privilege/i.test(message)) return t("认证失败或权限不足，请检查账号及数据库授权") + " · " + message;
+  if (/ECONNRESET|ECONNREFUSED|connection closed|no longer connected|socket hang up|not found.*connection/i.test(message)) return t("数据库连接已断开，请重新连接") + " · " + message;
+  if (/Query cancelled/i.test(message)) return t("已停止查询");
+  return message;
+}
+
+export function SshDatabase({ api: base, conversationId }) {
+  const api = React.useMemo(() => base.forDatabase?.(conversationId) ?? base, [base, conversationId]);
+  const [audit, setAudit] = useState(false);
+  const [current, setCurrent] = useState(false);
+  const [boundId, setBoundId] = useState(null);
   const [connections, setConnections] = useState([]);
   const [profiles, setProfiles] = useState([]);
   const [sshProfiles, setSshProfiles] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
+  const selection = useRef(selectedId);
+  selection.current = selectedId;
+  const [auditOpened, setAuditOpened] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [editingProfile, setEditingProfile] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -39,7 +60,7 @@ export function SshDatabase({ api }) {
     }
   }, [api]);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (preserveError = false) => {
     setLoading(true);
     try {
       const [dbList, dbProfiles, sshProfs] = await Promise.all([
@@ -47,10 +68,11 @@ export function SshDatabase({ api }) {
         api.dbProfileList().catch(() => ({ profiles: [] })),
         api.profileList().catch(() => ({ profiles: [] }))
       ]);
+      setBoundId(dbList.boundId ?? null);
       setConnections(dbList.connections ?? []);
       setProfiles(dbProfiles.profiles ?? []);
       setSshProfiles(sshProfs.profiles ?? []);
-      setError(null);
+      if (preserveError !== true) setError(null);
     } catch (err) {
       setError(err?.message ?? String(err));
     } finally {
@@ -108,19 +130,53 @@ export function SshDatabase({ api }) {
     document.body.style.userSelect = "";
   }, []);
 
-  const selected = connections.find((c) => c.dbConnectionId === selectedId) ?? null;
+  const watching = connections.filter(c => c.once).map(c => c.dbConnectionId).join(",");
+  useEffect(() => {
+    let active = true;
+    let timer;
+    let pending = false;
+    const watchId = watching ? globalThis.crypto.getRandomValues(new Uint32Array(4)).join("-") : undefined;
+    const poll = async () => {
+      let delay = 5000;
+      try {
+        pending = true;
+        const list = await api.dbListConnections(watching ? watching.split(",") : undefined, watchId);
+        pending = false;
+        if (!active) return;
+        const live = list.connections ?? [];
+        if (selection.current && !live.some(c => c.dbConnectionId === selection.current)) {
+          setError(t("数据库连接已断开，请重新连接"));
+          setSelectedId(null);
+        }
+        setConnections(live);
+        setBoundId(list.boundId ?? null);
+        if (watching) delay = 200;
+      } catch { /* Manual refresh reports transport errors. */ }
+      if (active) timer = setTimeout(poll, delay);
+    };
+    timer = setTimeout(poll, watching ? 0 : 5000);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      // Unary RPC does not forward AbortSignal. A matching empty watch releases the host waiter.
+      if (watchId && pending) api.dbListConnections([], watchId).catch(() => {});
+    };
+  }, [api, watching]);
+
+  const visible = current && conversationId ? connections.filter(c => c.currentConversation) : connections;
+  const selected = visible.find((c) => c.dbConnectionId === selectedId) ?? null;
 
   // Auto-load the table tree when a MySQL/PostgreSQL connection is selected.
   useEffect(() => {
-    const c = connections.find((x) => x.dbConnectionId === selectedId);
+    const c = selected;
     if (c && isSqlDriver(c.type) && !tableTree[selectedId]) {
       setTreeOpen((o) => ({ ...o, [selectedId]: true }));
       loadTables(selectedId);
     }
-  }, [selectedId, connections, tableTree, loadTables]);
+  }, [selectedId, selected, tableTree, loadTables]);
 
   const openPreview = (c, name) => {
-    setSelectedId(c.dbConnectionId);
+    setAudit(false); setSelectedId(c.dbConnectionId);
     setPreviewTarget({ dbConnectionId: c.dbConnectionId, table: name });
   };
 
@@ -137,13 +193,13 @@ export function SshDatabase({ api }) {
         }
         queryTimeoutMs = parsed === 0 ? 0 : parsed * 1000;
       }
-      if (form.saveProfile) {
+      if (form.saveProfile || form.testing) {
         // Save as durable profile with credential, then connect via profile.
         const isFile = form.type === "sqlite";
-        const saved = await api.dbProfileSave({
+        const profile = {
           ...(editingProfile ? { dbProfileId: editingProfile.dbProfileId } : {}),
           name: form.name?.trim() || (isFile ? `sqlite:${form.database.trim()}` : `${form.type}:${form.host.trim()}`),
-          type: form.type,
+          type: form.type, readOnly: form.readOnly, environment: form.environment,
           host: isFile ? undefined : form.host.trim(),
           port: isFile ? undefined : (Number(form.port) || typeMeta(form.type).port),
           database: form.database?.trim() || undefined,
@@ -152,7 +208,9 @@ export function SshDatabase({ api }) {
           ssl: form.ssl || "disabled",
           sshProfileId: form.sshProfileId || null,
           queryTimeoutMs: queryTimeoutMs ?? null
-        });
+        };
+        if (form.testing) return await api.dbTest(profile);
+        const saved = await api.dbProfileSave(profile);
         setShowForm(false);
         if (editingProfile) {
           setEditingProfile(null);
@@ -170,7 +228,7 @@ export function SshDatabase({ api }) {
         sshConnectionId = sshResult.connectionId;
       }
       const result = await api.dbConnect({
-        type: form.type,
+        type: form.type, readOnly: form.readOnly, environment: form.environment,
         host: form.type === "sqlite" ? undefined : form.host.trim(),
         port: form.type === "sqlite" ? undefined : (Number(form.port) || typeMeta(form.type).port),
         database: form.database?.trim() || undefined,
@@ -203,6 +261,7 @@ export function SshDatabase({ api }) {
   const handleProfileConnect = async (dbProfileId) => {
     setError(null);
     try {
+      setAudit(false);
       const result = await api.dbProfileConnect(dbProfileId);
       await refresh();
       setSelectedId(result.dbConnectionId);
@@ -230,9 +289,16 @@ export function SshDatabase({ api }) {
       <div style={{ ...dbStyles.sidebar, width: sidebarWidth }}>
         <div style={dbStyles.sidebarHeader}>
           <span style={dbStyles.sidebarTitle}>{t("数据库连接")}</span>
-          <button onClick={() => { setEditingProfile(null); setShowForm(true); }} style={dbStyles.iconBtn} title={t("新建连接")}>{t("＋")}</button>
-          <button onClick={refresh} disabled={loading} style={dbStyles.iconBtn} title={t("刷新")}>↻</button>
+          <button onClick={() => { setEditingProfile(null); setAudit(false); setShowForm(true); }} style={dbStyles.iconBtn} title={t("新建连接")}>{t("＋")}</button>
+          <button onClick={() => refresh()} disabled={loading} style={dbStyles.iconBtn} title={t("刷新")}>↻</button>
         </div>
+        <button style={dbStyles.btnSecondary} onClick={() => { setAuditOpened(true); setAudit(!audit); }}>{audit ? t("返回") : t("操作日志")}</button>
+        {boundId && <div style={{ padding: 6, fontSize: 11, overflowWrap: "anywhere" }}>
+          📌 {connections.find(c => c.dbConnectionId === boundId)?.name ?? t("绑定已断开")} · {boundId}
+          <button style={dbStyles.btnSecondary} onClick={async () => {
+            try { await api.dbBind(null); await refresh(); } catch (err) { setError(err.message); }
+          }}>{t("解除绑定")}</button>
+        </div>}
         <div style={dbStyles.connList}>
           {/* Saved profiles — click to connect */}
           {profiles.length > 0 && (
@@ -246,14 +312,14 @@ export function SshDatabase({ api }) {
                 <div key={p.dbProfileId} style={dbStyles.connItem}>
                   <span style={{ ...dbStyles.typeDot, background: typeColor(p.type) }} />
                   <div style={dbStyles.connInfo} onClick={() => !p.connected && handleProfileConnect(p.dbProfileId)}>
-                    <div style={dbStyles.connName}>{p.name}</div>
+                    <div style={dbStyles.connName}><Environment env={p.environment} /> · {p.readOnly ? "🔒 " : ""}{p.name}</div>
                     <div style={dbStyles.connMeta}>{typeLabel(p.type)} · {p.type === "sqlite" ? (p.database ?? "") : `${p.host}:${p.port}`}{p.sshProfileId ? " · SSH" : ""}</div>
                   </div>
                   {p.connected
                     ? <span style={dbStyles.badgeConnected}>{t("已连接")}</span>
                     : <button onClick={(e) => { e.stopPropagation(); handleProfileConnect(p.dbProfileId); }} style={dbStyles.connAction} title={t("连接")}>↵</button>
                   }
-                  <button onClick={(e) => { e.stopPropagation(); setError(null); setEditingProfile(p); setShowForm(true); }} style={dbStyles.connAction} title={t("编辑连接")} aria-label={t(`编辑连接 ${p.name}`)}>✎</button>
+                  <button onClick={(e) => { e.stopPropagation(); setError(null); setEditingProfile(p); setAudit(false); setShowForm(true); }} style={dbStyles.connAction} title={t("编辑连接")} aria-label={t(`编辑连接 ${p.name}`)}>✎</button>
                   <button onClick={(e) => { e.stopPropagation(); handleProfileDelete(p); }} style={dbStyles.connClose} title={t("删除")}>×</button>
                 </div>
               ))}
@@ -262,14 +328,17 @@ export function SshDatabase({ api }) {
           {/* Live connections — click to select for querying */}
           {connections.length > 0 && (
             <>
-              <div style={dbStyles.sectionLabel}>{t("当前连接")}</div>
-              {connections.map((c) => {
+              <label style={dbStyles.checkRow}>
+                <input type="checkbox" disabled={!conversationId} checked={!!conversationId && current} onChange={e => setCurrent(e.target.checked)} />
+                {t("仅当前对话")} · {visible.length}/{connections.length}
+              </label>
+              {visible.map((c) => {
                 const tree = tableTree[c.dbConnectionId];
                 const isSqlType = isSqlDriver(c.type);
                 return (
                   <React.Fragment key={c.dbConnectionId}>
                     <div
-                      onClick={() => { setSelectedId(c.dbConnectionId); setPreviewTarget(null); }}
+                      onClick={() => { setAudit(false); setSelectedId(c.dbConnectionId); setPreviewTarget(null); }}
                       style={{
                         ...dbStyles.connItem,
                         ...(selectedId === c.dbConnectionId ? dbStyles.connItemActive : {})
@@ -277,7 +346,9 @@ export function SshDatabase({ api }) {
                     >
                       <span style={{ ...dbStyles.typeDot, background: typeColor(c.type) }} />
                       <div style={dbStyles.connInfo}>
-                        <div style={dbStyles.connName}>{c.name}</div>
+                        <div style={dbStyles.connName}>{c.bound && "📌 "}<Environment env={c.environment} /> · {c.readOnly ? t("只读") : t("读写")} · {c.name}</div>
+                        <div style={dbStyles.connMeta}>{c.currentConversation && t("当前对话")}{c.lastUsedAt && " · " + new Date(c.lastUsedAt).toLocaleTimeString()}</div>
+                        <div style={dbStyles.connMeta}>{[c.database, c.username].filter(Boolean).join(" · ")}</div>
                         <div style={dbStyles.connMeta}>{typeLabel(c.type)} · {c.type === "sqlite" ? (c.database ?? "") : `${c.host}:${c.port}`}{c.sshConnectionId ? " · SSH" : ""}</div>
                       </div>
                       <button
@@ -300,7 +371,7 @@ export function SshDatabase({ api }) {
                         {treeOpen[c.dbConnectionId] && (
                           <>
                             {tree?.loading && !(tree?.tables?.length > 0) && <div style={dbStyles.treeEmpty}>{t("加载中…")}</div>}
-                            {tree?.error && <div style={dbStyles.treeEmpty}>{tree.error}</div>}
+                            {tree?.error && <div style={dbStyles.treeEmpty}>{explainFailure(tree.error)}</div>}
                             {treeOpen[c.dbConnectionId] && (tree?.tables ?? []).map((name) => (
                               <div
                                 key={name}
@@ -325,7 +396,7 @@ export function SshDatabase({ api }) {
             </>
           )}
           {profiles.length === 0 && connections.length === 0 && (
-            <div style={dbStyles.sidebarEmpty}>{t("没有连接")}<button onClick={() => { setEditingProfile(null); setShowForm(true); }} style={dbStyles.emptyLink}>{t("新建连接")}</button>
+            <div style={dbStyles.sidebarEmpty}>{t("没有连接")}<button onClick={() => { setEditingProfile(null); setAudit(false); setShowForm(true); }} style={dbStyles.emptyLink}>{t("新建连接")}</button>
             </div>
           )}
         </div>
@@ -335,8 +406,11 @@ export function SshDatabase({ api }) {
       <div onMouseDown={startDrag} style={dbStyles.splitter} title={t("拖动调整宽度")} />
 
       {/* Editor + result (right pane) */}
-      <div style={dbStyles.main}>
-        {error && <div style={dbStyles.errorBar}>{error}</div>}
+      {auditOpened && <AuditPane visible={audit} api={api} conversationId={conversationId} connections={connections} locate={id => {
+        setCurrent(false); setSelectedId(id); setPreviewTarget(null); setShowForm(false); setAudit(false);
+      }} />}
+      <div style={{ ...dbStyles.main, display: audit ? "none" : "flex" }}>
+        {error && <div style={dbStyles.errorBar}>{explainFailure(error)}</div>}
         {showForm ? (
           <ConnectForm
             key={editingProfile?.dbProfileId ?? "new"}
@@ -346,7 +420,12 @@ export function SshDatabase({ api }) {
             onCancel={() => { setShowForm(false); setEditingProfile(null); setError(null); }}
           />
         ) : selected ? (
-          <QueryPane
+          <>
+          <DbStatus key={"mode-" + selected.dbConnectionId} api={api} connection={selected}
+            conversationId={conversationId} refresh={refresh} onError={setError} />
+          <QueryTabs
+            tables={tableTree[selectedId]?.tables ?? []}
+            refresh={refresh}
             key={selected.dbConnectionId}
             api={api}
             connection={selected}
@@ -354,6 +433,7 @@ export function SshDatabase({ api }) {
             previewTable={previewTarget && previewTarget.dbConnectionId === selected.dbConnectionId ? previewTarget.table : null}
             onClearPreview={() => setPreviewTarget(null)}
           />
+          </>
         ) : (
           <div style={dbStyles.mainEmpty}>{t("选择左侧连接，或点「＋」新建")}</div>
         )}

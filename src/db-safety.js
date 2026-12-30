@@ -197,7 +197,7 @@ function scanTokens(sql, { escapes = true } = {}) {
       // `raw` keeps the original case: keyword matching uses `word`, but
       // identifier reconstruction (destructive-target parsing) must not
       // uppercase a table name on case-sensitive servers.
-      current.tokens.push({ word: sql.slice(i, j).toUpperCase(), raw: sql.slice(i, j), depth, isCall });
+      current.tokens.push({ end: j, word: sql.slice(i, j).toUpperCase(), raw: sql.slice(i, j), depth, isCall });
       i = j;
       continue;
     }
@@ -323,4 +323,49 @@ export function parseDestructiveTarget(sql) {
     return { verb, kind, identifier: identifier.length > 0 ? identifier : null };
   }
   return null;
+}
+
+// Keep SQL structure only. No identifiers, bindings, comments or literal values.
+const auditKeywords = new Set("SELECT FROM WHERE GROUP BY HAVING LIMIT OFFSET ORDER ASC DESC JOIN ON LEFT RIGHT INNER AS AND OR NOT NULL IS IN LIKE WITH UNION ALL DISTINCT SHOW DESCRIBE EXPLAIN INSERT INTO VALUES UPDATE SET DELETE CREATE ALTER DROP TABLE DATABASE INDEX TRUNCATE RETURNING COUNT BEGIN COMMIT ROLLBACK".split(" "));
+export function auditSql(sql) {
+  if (!sql) return "";
+  const { primary, diverges } = scanTokensBoth(sql.slice(0, 8192));
+  if (diverges) return "?";
+  return primary.map(({ tokens }) => tokens.map(({ word }) =>
+    auditKeywords.has(word) ? word : "?").join(" ")).join("; ").slice(0, 400) || "?";
+}
+
+export function isSingleStatement(sql) {
+  const { primary, diverges } = scanTokensBoth(sql);
+  return !diverges && primary.length === 1;
+}
+
+// Require a WHERE at the mutation's own nesting level, in the same statement.
+// Ambiguous quote boundaries and nested data-changing CTEs fail closed.
+export function needsWriteConfirmation(sql) {
+  const { primary, diverges } = scanTokensBoth(sql);
+  if (diverges) return true;
+  return primary.some(({ tokens }) => tokens.some(({ word, depth }, i) => {
+    if (word !== "UPDATE" && word !== "DELETE") return false;
+    if (depth !== 0) return true;
+    for (let j = i + 1; j < tokens.length; j++) {
+      const next = tokens[j];
+      if (next.depth !== depth) continue;
+      if (next.word === "WHERE") {
+        // Conservative bulk-write signals, including OR predicates, constant
+        // expressions, self-comparisons and subqueries as the only condition.
+        const rest = tokens.slice(j + 1);
+        const expr = sql.slice(next.end).trimStart();
+        // A standalone range, inequality or non-null check can cover the table.
+        // Do not flag a bounded predicate solely for including such a check.
+        const unbounded = !rest.some(t => t.depth === depth && t.word === "AND") &&
+          /^(?:[a-z_][\w$]*\.)?[a-z_][\w$]*\s*(?:!=|<>|[<>]=?|IS\s+NOT\s+NULL\b)/i.test(expr);
+        return unbounded || rest.some(t => ["OR", "UNION", "BETWEEN", "IN", "LIKE"].includes(t.word)) ||
+          /^(?:[('"+\d$?/#-]|true\b|false\b|not\b|exists\b)/i.test(expr) ||
+          /^(?:[a-z_]\w*\.)?([a-z_]\w*)\s*=\s*(?:[a-z_]\w*\.)?\1\b/i.test(expr);
+      }
+      if (["UPDATE", "DELETE", "RETURNING"].includes(next.word)) break;
+    }
+    return true;
+  }));
 }

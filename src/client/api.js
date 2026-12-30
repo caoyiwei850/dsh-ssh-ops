@@ -45,6 +45,18 @@ export class SshApi {
     this.getNamespace = getNamespace;
   }
 
+  forDatabase(conversationId) {
+    const scoped = new SshApi(this.getNamespace);
+    scoped.call = (method, args) => this.call(method, conversationId && method.startsWith("db") &&
+      !["dbAudit", "dbProfileList", "dbProfileSave", "dbProfileDelete"].includes(method)
+      ? { ...args, conversationId } : args);
+    return scoped;
+  }
+
+  dbAudit(days) { return this.call("dbAudit", { days }); }
+  dbBind(dbConnectionId) { return this.call("dbBind", { dbConnectionId }); }
+  dbSetMode(dbConnectionId, readOnly, duration) { return this.call("dbSetMode", { dbConnectionId, readOnly, duration }); }
+
   async call(method, args) {
     const namespace = this.getNamespace();
     const fn = namespace?.[method];
@@ -401,20 +413,23 @@ export class SshApi {
     return this.call("dbConnect", input);
   }
 
-  dbListConnections() {
-    return this.call("dbListConnections", {});
+  dbListConnections(watchOnce, watchId) {
+    return this.call("dbListConnections", { watchOnce, watchId });
   }
 
-  dbQuery(dbConnectionId, sql, params) {
-    return this.call("dbQuery", { dbConnectionId, sql, params });
+  dbTest(input) { return this.call("dbTest", input); }
+  dbCancel(dbConnectionId, requestId) { return this.call("dbCancel", { dbConnectionId, requestId }); }
+
+  dbQuery(dbConnectionId, sql, params, requestId) {
+    return this.call("dbQuery", { dbConnectionId, sql, params, requestId });
   }
 
   dbExport(dbConnectionId, sql, options = {}) {
     return this.call("dbExport", { dbConnectionId, sql, ...options });
   }
 
-  dbExecute(dbConnectionId, sql, params) {
-    return this.call("dbExecute", { dbConnectionId, sql, params });
+  dbExecute(dbConnectionId, sql, params, confirmed = false) {
+    return this.call("dbExecute", { dbConnectionId, sql, params, confirmed });
   }
 
   dbListTables(dbConnectionId) {

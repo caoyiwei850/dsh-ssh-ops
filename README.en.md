@@ -8,10 +8,12 @@
 
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![DSH](https://img.shields.io/badge/DeepSeek%20Harness-plugin-blue)
-![version](https://img.shields.io/badge/version-0.4.19-blue)
+![version](https://img.shields.io/badge/version-0.4.20-blue)
 [![dsh.so risk](https://www.dsh.so/badge/dsh-ssh-ops.svg)](https://www.dsh.so/artifact/dsh-ssh-ops/)
 [![dsh.so install · dsh 0.2.2-rc.1](https://cdn.dsh.so/badge/install/dsh-ssh-ops@0.2.2-rc.1.svg)](https://www.dsh.so/artifact/dsh-ssh-ops/?ref=badge-install)
 [![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/caoyiwei850/dsh-ssh-ops)
+
+> **v0.4.20** adds shared database write grants, chat binding, masked activity logs and a multi-tab SQL editor (#72). See the [changelog](CHANGELOG.md).
 
 > **v0.4.19** fixes idle-terminal upload throttling (#71), adds periodic checkpoint persistence, dedicated connections for large AI uploads, stale journal lock recovery, and upload speed/ETA display. See the [changelog](CHANGELOG.md).
 
@@ -125,7 +127,7 @@ Local `link:`, Git, and archive installations do not display the host's registry
 ### From GitHub
 
 ```bash
-dsh plugin --profile web add github:caoyiwei850/dsh-ssh-ops#v0.4.19
+dsh plugin --profile web add github:caoyiwei850/dsh-ssh-ops#v0.4.20
 ```
 
 The git channel installs source; the `prepare` hook runs `npm run build` during install to produce the `lib/` entry files, so no manual build is needed. **Note: pnpm ≥ 10 blocks dependency build scripts by default** — if the SSH tab does not appear after restart, check `node_modules/dsh-ssh-ops/lib/` as described in [INSTALL.md](INSTALL.md) step 3: if it is missing, the build was blocked; run `npm install && npm run build` inside that package directory (or allowlist `dsh-ssh-ops` in the profile's pnpm `onlyBuiltDependencies`) and restart.
@@ -140,14 +142,14 @@ Open any session, click the top **SSH** tab, and use the right-side panel to con
 
 ### From a release archive
 
-Download `dsh-ssh-ops-0.4.19.tgz` from [GitHub Releases](https://github.com/caoyiwei850/dsh-ssh-ops/releases/tag/v0.4.19), then:
+Download `dsh-ssh-ops-0.4.20.tgz` from [GitHub Releases](https://github.com/caoyiwei850/dsh-ssh-ops/releases/tag/v0.4.20), then:
 
 ```bash
-dsh plugin --profile web add /path/to/dsh-ssh-ops-0.4.19.tgz
+dsh plugin --profile web add /path/to/dsh-ssh-ops-0.4.20.tgz
 dsh web
 ```
 
-`dsh-ssh-ops-0.4.19.zip` is for offline review or further development; extract it and run `npm install` in the directory (the build runs automatically).
+`dsh-ssh-ops-0.4.20.zip` is for offline review or further development; extract it and run `npm install` in the directory (the build runs automatically).
 
 ## Usage
 
@@ -280,8 +282,8 @@ Pushing a `vX.Y.Z` tag that matches `package.json.version` runs tests, builds th
 
 Artifacts are written to `release/`:
 
-- `dsh-ssh-ops-0.4.19.tgz`: installable directly by DSH.
-- `dsh-ssh-ops-0.4.19.zip`: full offline source archive.
+- `dsh-ssh-ops-0.4.20.tgz`: installable directly by DSH.
+- `dsh-ssh-ops-0.4.20.zip`: full offline source archive.
 
 ## License
 

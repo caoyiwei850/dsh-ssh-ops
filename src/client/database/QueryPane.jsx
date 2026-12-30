@@ -1,5 +1,6 @@
 /** Query/command editor, table preview pager, and result renderer. */
 import * as React from "react";
+import { SqlEditor } from "./SqlEditor.jsx";
 import { t } from "../../i18n/core.js";
 import {
   MONGO_OPS,
@@ -15,10 +16,10 @@ import {
 import { dbStyles } from "./styles.js";
 const { useCallback, useEffect, useRef, useState } = React;
 
-const HISTORY_LIMIT = 50;
+
 const PREVIEW_PAGE_SIZE = 50;
 
-export function QueryPane({ api, connection, onError, previewTable, onClearPreview }) {
+export function QueryPane({ api, connection, onError, previewTable, onClearPreview, history, pushHistory, favorites, save, tables, refresh }) {
   const isSql = isSqlDriver(connection.type);
   const isRedis = connection.type === "redis";
   const isMongo = connection.type === "mongodb";
@@ -41,22 +42,12 @@ export function QueryPane({ api, connection, onError, previewTable, onClearPrevi
   const [structure, setStructure] = useState(null);
   const [showStructure, setShowStructure] = useState(false);
 
-  // Per-connection query history, persisted in localStorage. Keyed by the
-  // stable endpoint/account identity, not the runtime dbConnectionId: ids are
-  // new on every reconnect, which would orphan history and grow localStorage.
-  const historyKey = `dsh-ssh-ops:db-history:${connection.type}:${connection.host}:${connection.port}:${connection.database ?? ""}:${connection.username ?? ""}`;
-  const [history, setHistory] = useState([]);
-  useEffect(() => {
-    try { setHistory(JSON.parse(localStorage.getItem(historyKey) ?? "[]")); }
-    catch { setHistory([]); }
-  }, [historyKey]);
-  const pushHistory = useCallback((entry) => {
-    setHistory((h) => {
-      const next = [{ ...entry }, ...h.filter((x) => x.sql !== entry.sql)].slice(0, HISTORY_LIMIT);
-      try { localStorage.setItem(historyKey, JSON.stringify(next)); } catch {}
-      return next;
-    });
-  }, [historyKey]);
+  const [queryId, setQueryId] = useState(null);
+  const [selection, setSelection] = useState(false);
+  const cancel = async () => {
+    try { await api.dbCancel(connection.dbConnectionId, queryId); }
+    catch (err) { onError(err.message); }
+  };
 
   const loadPreview = useCallback(async (table, offset) => {
     setPreviewBusy(true);
@@ -68,7 +59,7 @@ export function QueryPane({ api, connection, onError, previewTable, onClearPrevi
     } finally {
       setPreviewBusy(false);
     }
-  }, [api, connection, onError]);
+  }, [api, connection.dbConnectionId, onError]);
 
   useEffect(() => {
     if (previewTable) {
@@ -92,25 +83,43 @@ export function QueryPane({ api, connection, onError, previewTable, onClearPrevi
   };
 
   const run = useCallback(async () => {
+    if (busy || previewTable) return;
+    const editor = editorRef.current;
+    const chosen = editor && editor.selectionEnd > editor.selectionStart
+      ? sql.slice(editor.selectionStart, editor.selectionEnd) : sql;
+    if (isSql && !chosen.trim()) return;
+    onError(null);
     setBusy(true);
     setResult(null);
     setResultType(null);
     setInfo(null);
     const startedAt = Date.now();
-    const displayText = isSql ? sql.trim() : isRedis ? redisCmd.trim() : `mongo ${mongoOp} ${mongoCollection.trim()}`;
+    const displayText = isSql ? chosen.trim() : isRedis ? redisCmd.trim() : `mongo ${mongoOp} ${mongoCollection.trim()}`;
     let ok = false;
+    let attempted = false;
     try {
       let value;
       if (isSql) {
-        const trimmed = sql.trim();
+        const trimmed = chosen.trim();
         if (!trimmed) return;
         if (isReadSql(trimmed)) {
-          value = await api.dbQuery(connection.dbConnectionId, trimmed);
+          const id = connection.type === "sqlite" ? undefined : globalThis.crypto.randomUUID?.() ?? globalThis.crypto.getRandomValues(new Uint32Array(4)).join("-");
+          setQueryId(id);
+          attempted = true;
+          value = await api.dbQuery(connection.dbConnectionId, trimmed, undefined, id);
           setResult({ columns: value.columns, rows: value.rows });
           setResultType("table");
           setInfo(t(`${value.rowCount} 行${value.truncated ? t("（已截断 200 行）") : ""} · ${Date.now() - startedAt}ms`));
         } else {
-          value = await api.dbExecute(connection.dbConnectionId, trimmed);
+          attempted = true;
+          try {
+            value = await api.dbExecute(connection.dbConnectionId, trimmed);
+          } catch (error) {
+            if (error.code !== "db-confirm") throw error;
+            const target = [connection.environment, connection.host, connection.database, connection.username].filter(Boolean).join(" · ");
+            if (!window.confirm([t("可能修改或删除整表数据。确认执行以下 SQL？"), target, trimmed].join("\n\n"))) { attempted = false; return; }
+            value = await api.dbExecute(connection.dbConnectionId, trimmed, undefined, true);
+          }
           setResult({ affectedRows: value.affectedRows, insertId: value.insertId });
           setResultType("text");
           setInfo(t(`影响 ${value.affectedRows} 行${value.insertId !== undefined ? ` · insertId=${value.insertId}` : ""} · ${Date.now() - startedAt}ms`));
@@ -119,6 +128,7 @@ export function QueryPane({ api, connection, onError, previewTable, onClearPrevi
         const trimmed = redisCmd.trim();
         if (!trimmed) return;
         const parts = trimmed.split(/\s+/);
+        attempted = true;
         value = await api.dbRun(connection.dbConnectionId, { command: parts[0], args: parts.slice(1) });
         setResult(value.result);
         setResultType(typeof value.result === "string" ? "text" : "json");
@@ -128,6 +138,7 @@ export function QueryPane({ api, connection, onError, previewTable, onClearPrevi
         let filter;
         try { filter = JSON.parse(mongoFilter || "{}"); }
         catch { onError(t("filter 不是合法 JSON")); return; }
+        attempted = true;
         value = await api.dbRun(connection.dbConnectionId, {
           collection: mongoCollection.trim(),
           operation: mongoOp,
@@ -141,25 +152,12 @@ export function QueryPane({ api, connection, onError, previewTable, onClearPrevi
     } catch (err) {
       onError(err?.message ?? String(err));
     } finally {
-      if (displayText) pushHistory({ sql: displayText, at: startedAt, ok });
+      if (attempted && displayText) pushHistory({ sql: displayText, at: startedAt, ok });
+      setQueryId(null);
       setBusy(false);
+      if (attempted && (connection.once || connection.expiresAt)) refresh(true);
     }
-  }, [api, connection, isSql, isRedis, isMongo, sql, redisCmd, mongoCollection, mongoOp, mongoFilter, onError, pushHistory]);
-
-  // Ctrl/Cmd+Enter to execute. While a table preview is on screen the hidden
-  // editor content must NOT run — a stray ⌘↵ would fire whatever SQL happens
-  // to be in the editor (possibly a write) with its result invisible.
-  useEffect(() => {
-    const onKey = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-        if (previewTable) return;
-        e.preventDefault();
-        run();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [run, previewTable]);
+  }, [api, connection, busy, previewTable, refresh, isSql, isRedis, isMongo, sql, redisCmd, mongoCollection, mongoOp, mongoFilter, onError, pushHistory]);
 
   const clear = () => {
     setResult(null);
@@ -191,7 +189,13 @@ export function QueryPane({ api, connection, onError, previewTable, onClearPrevi
   };
 
   return (
-    <div style={dbStyles.queryPane}>
+    <div style={{ ...dbStyles.queryPane, minWidth: 0, overflowY: "auto" }}
+      onSelect={() => { const el = editorRef.current; setSelection(!!el && el.selectionEnd > el.selectionStart); }}
+      onKeyDown={e => {
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !previewTable) {
+          e.preventDefault(); e.stopPropagation(); run();
+        }
+      }}>
       <div style={dbStyles.queryHeader}>
         <span style={{ ...dbStyles.typeDot, background: typeColor(connection.type) }} />
         <span style={dbStyles.queryConnName}>{connection.name}</span>
@@ -222,14 +226,7 @@ export function QueryPane({ api, connection, onError, previewTable, onClearPrevi
         <>
           {/* Editor area — type-specific */}
           {isSql && (
-            <textarea
-              ref={editorRef}
-              value={sql}
-              onChange={(e) => setSql(e.target.value)}
-              placeholder={typeMeta(connection.type).placeholder}
-              style={dbStyles.sqlEditor}
-              spellCheck={false}
-            />
+            <SqlEditor editorRef={editorRef} value={sql} set={setSql} tables={tables} favorites={favorites} save={save} />
           )}
 
           {isRedis && (
@@ -262,9 +259,11 @@ export function QueryPane({ api, connection, onError, previewTable, onClearPrevi
 
           <div style={dbStyles.queryActions}>
             <button onClick={run} disabled={busy} style={dbStyles.btnPrimary}>
-              {busy ? t("执行中…") : t("执行")}
+              {busy ? t("执行中…") : selection && isSql ? t("执行选中") : t("执行")}
               <span style={dbStyles.shortcutHint}>⌘↵</span>
             </button>
+            {queryId && <button style={dbStyles.btnSecondary} onClick={cancel}>{t("停止查询")}</button>}
+            {isSql && connection.type === "sqlite" && <small>{t("SQLite 同步查询不可中断")}</small>}
             <button onClick={clear} style={dbStyles.btnSecondary}>{t("清除")}</button>
             {resultType === "table" && result?.rows?.length > 0 && (
               <>
@@ -287,14 +286,14 @@ export function QueryPane({ api, connection, onError, previewTable, onClearPrevi
                 title={t("查询历史（本连接最近 50 条）")}
                 onChange={(e) => {
                   const entry = history[Number(e.target.value)];
-                  if (!entry) return;
+                  if (!entry || entry.masked) return;
                   if (isSql) setSql(entry.sql);
                   else if (isRedis) setRedisCmd(entry.sql);
                 }}
               >
                 <option value="">{t(`历史 (${history.length})`)}</option>
                 {history.map((h, i) => (
-                  <option key={i} value={i}>{h.ok ? "✓" : "✗"} {h.sql.length > 60 ? `${h.sql.slice(0, 60)}…` : h.sql}</option>
+                  <option key={i} value={i} disabled={h.masked}>{h.ok ? "✓" : "✗"} {h.sql.length > 60 ? `${h.sql.slice(0, 60)}…` : h.sql}</option>
                 ))}
               </select>
             )}
@@ -306,7 +305,7 @@ export function QueryPane({ api, connection, onError, previewTable, onClearPrevi
       {/* Result area */}
       <div style={dbStyles.resultArea}>
         {previewTable && showStructure && structure ? (
-          <pre style={dbStyles.jsonResult}>{formatStructure(structure)}</pre>
+          <pre style={dbStyles.jsonResult}>{formatStructure(structure, connection.type)}</pre>
         ) : previewTable && previewData ? (
           <ResultTable columns={previewData.columns ?? []} rows={previewData.rows ?? []} />
         ) : !previewTable && resultType === "table" && result.columns ? (
@@ -324,27 +323,39 @@ export function QueryPane({ api, connection, onError, previewTable, onClearPrevi
 }
 
 function ResultTable({ columns, rows }) {
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState(null);
+  const [notice, setNotice] = useState("");
+  const text = v => v == null ? "NULL" : typeof v === "object" ? JSON.stringify(v) : String(v);
+  const visible = rows.filter(row => !search || columns.some(c => text(row[c]).toLowerCase().includes(search.toLowerCase())));
+  if (sort) visible.sort((a,b) => {
+    const x = a[sort.key], y = b[sort.key];
+    return sort.dir * (typeof x === "number" && typeof y === "number" ? x - y : text(x).localeCompare(text(y), undefined, { numeric: true }));
+  });
+  const copy = async value => {
+    try { await navigator.clipboard.writeText(value); setNotice(t("已复制")); }
+    catch { setNotice(t("复制失败")); }
+  };
   if (!columns.length) return <div style={dbStyles.resultEmpty}>{t("(无列信息)")}</div>;
-  return (
+  return <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 6, padding: 4, fontSize: 11 }}>
+      <input style={{ minWidth: 0, flex: 1 }} placeholder={t("搜索当前结果")} value={search} onChange={e => setSearch(e.target.value)} />
+      {visible.length}/{rows.length}
+      <button style={dbStyles.btnSecondary} onClick={() => copy([columns, ...visible.map(r => columns.map(c => text(r[c])))].map(r => r.join("\t")).join("\n"))}>{t("复制结果")}</button>
+      {notice}
+    </div>
     <div style={dbStyles.tableWrap}>
       <table style={dbStyles.table}>
-        <thead>
-          <tr>{columns.map((c) => <th key={c} style={dbStyles.th}>{c}</th>)}</tr>
-        </thead>
-        <tbody>
-          {rows.length === 0 ? (
-            <tr><td colSpan={columns.length} style={dbStyles.emptyCell}>{t("(空结果集)")}</td></tr>
-          ) : rows.map((row, i) => (
-            <tr key={i}>
-              {columns.map((c) => {
-                const v = row?.[c];
-                const text = v === null || v === undefined ? "NULL" : typeof v === "object" ? JSON.stringify(v) : String(v);
-                return <td key={c} style={dbStyles.td}>{text}</td>;
-              })}
-            </tr>
-          ))}
+        <thead><tr>{columns.map((c,i) => <th key={i} style={dbStyles.th}>
+          <button style={{ background: "none", color: "inherit", border: 0, cursor: "pointer" }} onClick={() => setSort({ key: c, dir: sort?.key === c ? -sort.dir : 1 })}>
+            {c} {sort?.key === c ? sort.dir > 0 ? "↑" : "↓" : "↕"}
+          </button>
+        </th>)}</tr></thead>
+        <tbody>{!visible.length ? <tr><td colSpan={columns.length} style={dbStyles.emptyCell}>{t("(空结果集)")}</td></tr> :
+          visible.map((row,i) => <tr key={i}>{columns.map((c,j) =>
+            <td key={j} style={dbStyles.td} title={t("双击复制")} onDoubleClick={() => copy(text(row[c]))}>{text(row[c])}</td>)}</tr>)}
         </tbody>
       </table>
     </div>
-  );
+  </div>;
 }

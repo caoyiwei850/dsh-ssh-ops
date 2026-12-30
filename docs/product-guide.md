@@ -6,7 +6,7 @@
 
 > 在 DSH 主对话里指挥服务器干活，右侧始终留着一台真实交互终端——外加文件管理、端口转发、数据库操作与多机批量执行，全部在一个插件里。
 
-**版本 0.4.19** · MIT 协议 · [GitHub 仓库](https://github.com/caoyiwei850/dsh-ssh-ops) · [Releases](https://github.com/caoyiwei850/dsh-ssh-ops/releases)
+**版本 0.4.20** · MIT 协议 · [GitHub 仓库](https://github.com/caoyiwei850/dsh-ssh-ops) · [Releases](https://github.com/caoyiwei850/dsh-ssh-ops/releases)
 
 ---
 
@@ -69,7 +69,7 @@
 **GitHub 渠道（推荐）**：
 
 ```bash
-dsh plugin --profile web add github:caoyiwei850/dsh-ssh-ops#v0.4.19
+dsh plugin --profile web add github:caoyiwei850/dsh-ssh-ops#v0.4.20
 ```
 
 装的是源码，安装期自动构建。注意 pnpm ≥ 10 默认拦截依赖构建脚本——若重启后 SSH 标签没出现，进 `node_modules/dsh-ssh-ops/` 手动执行 `npm install && npm run build` 后再重启（详见 [INSTALL.md](../INSTALL.md)）。
@@ -218,6 +218,8 @@ AI 会把命令下发到当前连接的服务器，**命令和回显实时出现
 
 ### 6.5 数据库工程化
 
+- 新连接默认只读，未设置权限的旧资源保留读写。人工和 AI 共用授权，可选择写入一次、5 分钟、30 分钟或直到断开。
+- 点击「绑定当前对话」可限制该对话的 AI 操作目标。「操作日志」支持按对话、连接、来源和日期筛选并导出 CSV 或 JSON。查询历史默认脱敏，收藏的 SQL 在本机保存原文。
 - `db_query` 词法级**真只读闸**：拦截写动词子查询、PG 数据修改 CTE、`SELECT INTO`、`FOR UPDATE` 锁读；不误杀字符串字面量里的关键字；
 - 流式截断默认 200 行 + 30 秒超时（环境变量 `DSH_SSH_OPS_MAX_DB_ROWS` 最多调 5000）；连接级 `query_timeout_ms` 可为慢库放大超时（`0` 为不限）；
 - 交互式事务 `db_tx_begin/execute/commit/rollback`（独占连接、闲置 5 分钟自动回滚）；
@@ -285,4 +287,4 @@ AI 会把命令下发到当前连接的服务器，**命令和回显实时出现
 
 ---
 
-*文档对应版本 v0.4.19，功能细节以 [README](../README.md) 与 [CHANGELOG](../CHANGELOG.md) 为准。*
+*文档对应版本 v0.4.20，功能细节以 [README](../README.md) 与 [CHANGELOG](../CHANGELOG.md) 为准。*

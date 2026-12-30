@@ -65,7 +65,7 @@ export function registerDbTools(ctx, service, { onDemand = false } = {}) {
   ctx.tools.register(defineConversationTool({
     name: "db_connect",
     timeoutMs: DB_TOOL_TIMEOUT_MS,
-    description: "Connect to a database and return its ID for later database tools. See via_ssh for loopback routing and ssl for TLS."
+    description: "Open a read-only database connection (only the operator can enable writes) and return its ID for later database tools. See via_ssh for loopback routing and ssl for TLS."
       + (conditional ? " On success, database operations become available next step." : ""),
     parameters: {
       type: { type: "string", enum: ["mysql", "postgresql", "opengauss", "sqlite", "clickhouse", "redis", "mongodb"], required: true, description: "Database type." },
@@ -90,7 +90,7 @@ export function registerDbTools(ctx, service, { onDemand = false } = {}) {
         }
       },
       render(args, value) {
-        return [{ type: "text", text: `Connected ${value.type} ${args.host}:${args.port} (id: ${value.dbConnectionId})` }];
+        return [{ type: "text", text: `Connected (read-only) ${value.type} ${args.host}:${args.port} (id: ${value.dbConnectionId})` }];
       }
     },
     async execute(args, exec) {
@@ -119,13 +119,14 @@ export function registerDbTools(ctx, service, { onDemand = false } = {}) {
   ctx.tools.register(defineConversationTool({
     name: "db_list_connections",
     timeoutMs: DB_TOOL_TIMEOUT_MS,
-    description: "List open database connections with IDs, endpoints and accounts."
+    description: "List open database connections with IDs, endpoints, accounts, readOnly and currentConversation flags."
       + (conditional ? " Call this before using an existing connection, even with a known ID, to enable query, write, export and transaction tools next step." : ""),
     parameters: {},
     output: {
       schema: {
         type: "object", additionalProperties: false,
         properties: {
+          boundId: { type: "string" },
           connections: { type: "array", required: true, items: {
             type: "object", additionalProperties: false,
             properties: {
@@ -138,16 +139,30 @@ export function registerDbTools(ctx, service, { onDemand = false } = {}) {
               username: { oneOf: [{ type: "string" }, { type: "null" }], required: true },
               ssl: { type: "string", required: true },
               sshConnectionId: { oneOf: [{ type: "string" }, { type: "null" }], required: true },
+              queryTimeoutMs: { type: "integer" },
+              bound: { type: "boolean" },
+              transactions: { type: "array", items: { type: "string" } },
+              once: { type: "boolean" },
+              expiresAt: { type: "number" },
+              environment: { type: "string" },
+              readOnly: { type: "boolean" },
+              currentConversation: { type: "boolean" },
+              lastUsedAt: { type: "string" },
               createdAt: { type: "string", required: true }
             }
           }}
         }
       },
       render(_args, value) {
+        if (value.boundId && !value.connections.some(c => c.dbConnectionId === value.boundId)) {
+          return [{ type: "text", text: "Bound database is disconnected. Ask the operator to rebind this chat." }];
+        }
         if (!value.connections.length) return [{ type: "text", text: "No database connection is currently open." }];
         const lines = value.connections.map((c) => {
           const endpoint = c.type === "sqlite" ? (c.database ?? "(no file)") : `${c.host}:${c.port}`;
           const metadata = [
+            c.bound ? "BOUND" : null, c.environment, c.once ? "one write" : null,
+            c.readOnly ? "read-only" : "read/write", c.currentConversation ? "current conversation" : null,
             c.type !== "sqlite" && c.database ? `db: ${c.database}` : null,
             c.username ? `user: ${c.username}` : null,
             c.ssl && c.ssl !== "disabled" ? `TLS: ${c.ssl}` : null,
@@ -260,7 +275,7 @@ export function registerDbTools(ctx, service, { onDemand = false } = {}) {
     async execute(args, exec) {
       const result = await service.dbExecute({ dbConnectionId: args.db_connection_id, sql: args.sql, params: args.params, signal: exec?.signal, origin: "agent" });
       if (!result.ok) {
-        if (result.error.code === "unsafe-sql") {
+        if (["unsafe-sql", "db-confirm"].includes(result.error.code)) {
           const hasBackup = Array.isArray(result.error.backup) && result.error.backup.length > 0;
           return {
             affectedRows: 0, truncated: false, blocked: true,
@@ -315,6 +330,7 @@ export function registerDbTools(ctx, service, { onDemand = false } = {}) {
               nullable: { type: "boolean", required: true },
               key: { type: "string" },
               default: { oneOf: [{ type: "string" }, { type: "null" }, { type: "number" }] },
+              comment: { type: "string" },
               extra: { oneOf: [{ type: "string" }, { type: "null" }] }
             }
           }},

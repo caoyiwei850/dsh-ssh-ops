@@ -37,6 +37,7 @@ import {
 import {
   profileDomainSpec,
   credentialDomainSpec,
+  dbAuditDomainSpec,
   dbProfileDomainSpec,
   knownHostDomainSpec,
   settingsDomainSpec,
@@ -51,6 +52,7 @@ import { ResourceMethods } from "./service/resources.js";
 import { SettingsMethods } from "./service/settings.js";
 import { TerminalMethods } from "./service/terminal.js";
 import { BatchMethods } from "./service/batch.js";
+import { DbAudit } from "./service/db-audit.js";
 import { DatabaseMethods } from "./service/database.js";
 import { ExecMethods } from "./service/exec.js";
 import { SftpMethods } from "./service/sftp.js";
@@ -72,6 +74,12 @@ export class SshOpsService extends TypertRemoteService {
 
   /** connectionId -> live connection record */
   connections = new Map();
+  /** @type {Map<string, AbortController>} */
+  dbQueries = new Map();
+  /** @type {Map<string, string>} */
+  dbBindings = new Map();
+  /** @type {Map<string, () => void>} */
+  dbWatches = new Map();
   /** sessionId -> live PTY shell session record */
   sessions = new Map();
   /** sessionId -> tombstoned exit records for late reads */
@@ -220,6 +228,9 @@ export class SshOpsService extends TypertRemoteService {
     const dbDomain = await this.ctx.storageDomain.open(dbProfileDomainSpec);
     this.dbProfileTable = dbDomain.table("profiles");
     this.ctx.effect(() => () => dbDomain.close(), "ssh-ops: db profile domain close");
+    const audit = await this.ctx.storageDomain.open(dbAuditDomainSpec);
+    this.auditStore = new DbAudit(audit);
+    this.ctx.effect(() => () => { this.auditStore.stop(); return audit.close(); }, "ssh-ops: database audit close");
     const knownHostDomain = await this.ctx.storageDomain.open(knownHostDomainSpec);
     this.knownHostTable = knownHostDomain.table("known_hosts");
     this.knownHosts = new KnownHosts(this.knownHostTable);

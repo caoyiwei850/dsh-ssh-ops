@@ -918,7 +918,11 @@ export const dbQueryTimeoutSchema = z.number().int().refine(
   "queryTimeoutMs 为 0（不限）或 1000..1800000 毫秒" // i18n-ignore: schema-time message, frozen by design
 );
 
+export const dbEnvironmentSchema = z.enum(["none", "production", "test", "development"]);
 export const dbConnectRequestSchema = z.object({
+  environment: dbEnvironmentSchema.optional(),
+  readOnly: z.boolean().optional(),
+  conversationId: z.string().optional(),
   type: dbTypeSchema,
   // Absent for SQLite (addressed by file path in `database`); every other
   // driver validates its presence in the host layer.
@@ -936,6 +940,16 @@ export const dbConnectRequestSchema = z.object({
 });
 
 export const dbConnectionInfoSchema = z.object({
+  sshStorageId: z.string().optional(),
+  sshProfileId: z.string().optional(),
+  transactions: z.array(z.string()).optional(),
+  once: z.boolean().optional(),
+  expiresAt: z.number().optional(),
+  bound: z.boolean().optional(),
+  currentConversation: z.boolean().optional(),
+  lastUsedAt: z.string().optional(),
+  environment: dbEnvironmentSchema.optional(),
+  readOnly: z.boolean().optional(),
   dbConnectionId: z.string(),
   name: z.string(),
   type: dbTypeSchema,
@@ -954,12 +968,17 @@ export const dbConnectResultSchema = resultSchema(
   z.object({ dbConnectionId: z.string(), name: z.string(), type: dbTypeSchema })
 );
 
-export const dbListConnectionsRequestSchema = z.object({ signal: z.any().optional() });
+export const dbListConnectionsRequestSchema = z.object({
+  watchId: z.string().max(100).optional(),
+  watchOnce: z.array(z.string()).optional(),
+  conversationId: z.string().optional(), signal: z.any().optional() });
 export const dbListConnectionsResultSchema = resultSchema(
-  z.object({ connections: z.array(dbConnectionInfoSchema) })
+  z.object({ connections: z.array(dbConnectionInfoSchema), boundId: z.string().optional() })
 );
 
 export const dbQueryRequestSchema = z.object({
+  requestId: z.string().min(1).max(100).optional(),
+  conversationId: z.string().optional(),
   dbConnectionId: z.string().min(1),
   sql: z.string().min(1),
   params: z.array(z.any()).optional(),
@@ -975,6 +994,7 @@ export const dbQueryResultSchema = resultSchema(
 );
 
 export const dbExportRequestSchema = z.object({
+  conversationId: z.string().optional(),
   dbConnectionId: z.string().min(1),
   sql: z.string().min(1),
   format: z.enum(["csv", "json"]).default("csv"),
@@ -998,6 +1018,8 @@ export const dbExportResultSchema = resultSchema(
 );
 
 export const dbExecuteRequestSchema = z.object({
+  confirmed: z.boolean().optional(),
+  conversationId: z.string().optional(),
   dbConnectionId: z.string().min(1),
   sql: z.string().min(1),
   params: z.array(z.any()).optional(),
@@ -1011,12 +1033,14 @@ export const dbExecuteResultSchema = resultSchema(
   })
 );
 
-export const dbListTablesRequestSchema = z.object({ dbConnectionId: z.string().min(1), signal: z.any().optional() });
+export const dbListTablesRequestSchema = z.object({
+  conversationId: z.string().optional(), dbConnectionId: z.string().min(1), signal: z.any().optional() });
 export const dbListTablesResultSchema = resultSchema(
   z.object({ tables: z.array(z.string()) })
 );
 
 export const dbDescribeTableRequestSchema = z.object({
+  conversationId: z.string().optional(),
   dbConnectionId: z.string().min(1),
   table: z.string().min(1),
   signal: z.any().optional()
@@ -1030,6 +1054,7 @@ export const dbDescribeTableResultSchema = resultSchema(
       nullable: z.boolean(),
       key: z.string().optional(),
       default: z.any().optional(),
+      comment: z.string().optional(),
       extra: z.string().nullable().optional()
     })),
     indexes: z.array(z.object({
@@ -1054,6 +1079,7 @@ export const dbDescribeTableResultSchema = resultSchema(
 );
 
 export const dbPreviewRequestSchema = z.object({
+  conversationId: z.string().optional(),
   dbConnectionId: z.string().min(1),
   table: z.string().min(1),
   limit: z.number().int().min(1).max(5000).optional(),
@@ -1074,6 +1100,7 @@ export const dbPreviewResultSchema = resultSchema(
 );
 
 export const dbExplainRequestSchema = z.object({
+  conversationId: z.string().optional(),
   dbConnectionId: z.string().min(1),
   sql: z.string().min(1),
   params: z.array(z.any()).optional(),
@@ -1083,12 +1110,14 @@ export const dbExplainResultSchema = resultSchema(
   z.object({ plan: z.any() })
 );
 
-export const dbTxBeginRequestSchema = z.object({ dbConnectionId: z.string().min(1), signal: z.any().optional() });
+export const dbTxBeginRequestSchema = z.object({
+  conversationId: z.string().optional(), dbConnectionId: z.string().min(1), signal: z.any().optional() });
 export const dbTxBeginResultSchema = resultSchema(
   z.object({ txId: z.string(), dbConnectionId: z.string() })
 );
 
 export const dbTxExecuteRequestSchema = z.object({
+  conversationId: z.string().optional(),
   txId: z.string().min(1),
   sql: z.string().min(1),
   params: z.array(z.any()).optional(),
@@ -1104,17 +1133,20 @@ export const dbTxExecuteResultSchema = resultSchema(
   })
 );
 
-export const dbTxCommitRequestSchema = z.object({ txId: z.string().min(1), signal: z.any().optional() });
+export const dbTxCommitRequestSchema = z.object({
+  conversationId: z.string().optional(), txId: z.string().min(1), signal: z.any().optional() });
 export const dbTxCommitResultSchema = resultSchema(
   z.object({ txId: z.string(), finished: z.boolean(), committed: z.boolean() })
 );
 
-export const dbTxRollbackRequestSchema = z.object({ txId: z.string().min(1), signal: z.any().optional() });
+export const dbTxRollbackRequestSchema = z.object({
+  conversationId: z.string().optional(), txId: z.string().min(1), signal: z.any().optional() });
 export const dbTxRollbackResultSchema = resultSchema(
   z.object({ txId: z.string(), finished: z.boolean(), rolledBack: z.boolean() })
 );
 
 export const dbRunRequestSchema = z.object({
+  conversationId: z.string().optional(),
   dbConnectionId: z.string().min(1),
   command: z.string().optional(),
   args: z.array(z.any()).optional(),
@@ -1128,7 +1160,8 @@ export const dbRunRequestSchema = z.object({
 });
 export const dbRunResultSchema = resultSchema(z.object({ result: z.any() }));
 
-export const dbDisconnectRequestSchema = z.object({ dbConnectionId: z.string().min(1), signal: z.any().optional() });
+export const dbDisconnectRequestSchema = z.object({
+  conversationId: z.string().optional(), dbConnectionId: z.string().min(1), signal: z.any().optional() });
 export const dbDisconnectResultSchema = resultSchema(
   z.object({ dbConnectionId: z.string(), disconnected: z.boolean() })
 );
@@ -1136,6 +1169,8 @@ export const dbDisconnectResultSchema = resultSchema(
 // ── Database profiles (durable connections) ──────────────────────────────────
 
 export const dbProfileInfoSchema = z.object({
+  environment: dbEnvironmentSchema.optional(),
+  readOnly: z.boolean().optional(),
   dbProfileId: z.string().uuid(),
   name: z.string(),
   type: dbTypeSchema,
@@ -1152,6 +1187,8 @@ export const dbProfileInfoSchema = z.object({
 });
 
 export const dbProfileSaveRequestSchema = z.object({
+  environment: dbEnvironmentSchema.optional(),
+  readOnly: z.boolean().optional(),
   dbProfileId: z.string().uuid().optional(),
   name: z.string().min(1).max(120),
   type: dbTypeSchema,
@@ -1180,7 +1217,8 @@ export const dbProfileListResultSchema = resultSchema(
 export const dbProfileDeleteRequestSchema = z.object({ dbProfileId: z.string().uuid() });
 export const dbProfileDeleteResultSchema = resultSchema(z.object({ deleted: z.boolean() }));
 
-export const dbProfileConnectRequestSchema = z.object({ dbProfileId: z.string().uuid() });
+export const dbProfileConnectRequestSchema = z.object({
+  conversationId: z.string().optional(), dbProfileId: z.string().uuid() });
 export const dbProfileConnectResultSchema = dbConnectResultSchema;
 
 // ── batch exec (profile-selected, operator-confirmed) ────────────────────────
@@ -1228,3 +1266,30 @@ export const batchRunResultSchema = resultSchema(
 
 export const batchCancelRequestSchema = z.object({ batchId: z.string() });
 export const batchCancelResultSchema = resultSchema(z.object({ cancelled: z.boolean() }));
+
+export const dbCancelRequestSchema = z.object({
+  dbConnectionId: z.string().min(1), requestId: z.string().min(1).max(100), conversationId: z.string().optional()
+});
+export const dbCancelResultSchema = resultSchema(z.object({ cancelled: z.boolean() }));
+export const dbTestRequestSchema = dbProfileSaveRequestSchema.extend({ conversationId: z.string().optional() });
+export const dbTestResultSchema = resultSchema(z.object({ probe: z.string(), tunnel: z.boolean() }));
+export const dbBindRequestSchema = z.object({
+  conversationId: z.string().min(1), dbConnectionId: z.string().min(1).nullable()
+});
+export const dbBindResultSchema = resultSchema(z.object({ boundId: z.string().nullable() }));
+export const dbSetModeRequestSchema = z.object({
+  duration: z.enum(["once", "5", "30", "session"]).optional(),
+  dbConnectionId: z.string().min(1), readOnly: z.boolean(), conversationId: z.string().optional()
+});
+export const dbSetModeResultSchema = resultSchema(z.object({ readOnly: z.boolean() }));
+export const dbAuditEntrySchema = z.object({
+  eventId: z.string().optional(),
+  transaction: z.string().optional(), environment: dbEnvironmentSchema.optional(),
+  at: z.number(), duration: z.number(), source: z.string(), conversation: z.string(),
+  target: z.string(), connection: z.string(), action: z.string(), sql: z.string(),
+  status: z.string(), rows: z.number().nullable(), error: z.string()
+});
+export const dbAuditRequestSchema = z.object({ days: z.number().int().min(1).max(365).optional() });
+export const dbAuditResultSchema = resultSchema(z.object({
+  days: z.number(), entries: z.array(dbAuditEntrySchema)
+}));

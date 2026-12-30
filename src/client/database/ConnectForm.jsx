@@ -1,6 +1,7 @@
 /** Database connection / profile editor form. */
 import * as React from "react";
 import { t } from "../../i18n/core.js";
+import { environmentLabel } from "./DbStatus.jsx";
 import { DB_TYPES, typeMeta } from "./helpers.js";
 import { dbStyles } from "./styles.js";
 const { useEffect, useRef, useState } = React;
@@ -15,6 +16,8 @@ export function ConnectForm({ initialProfile, sshProfiles, onSubmit, onCancel })
   const [ssl, setSsl] = useState(initialProfile?.ssl ?? "disabled");
   const [sshProfileId, setSshProfileId] = useState(initialProfile?.sshProfileId ?? "");
   const [name, setName] = useState(initialProfile?.name ?? "");
+  const [environment, setEnvironment] = useState(initialProfile?.environment ?? "none");
+  const [readOnly, setReadOnly] = useState(initialProfile ? initialProfile.readOnly ?? false : true);
   const [queryTimeout, setQueryTimeout] = useState(initialProfile?.queryTimeoutMs == null ? "" : String(initialProfile.queryTimeoutMs / 1000));
   const [saveProfile, setSaveProfile] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -33,12 +36,14 @@ export function ConnectForm({ initialProfile, sshProfiles, onSubmit, onCancel })
     if (id && !host.trim()) setHost("127.0.0.1");
   };
 
-  const submit = async (e) => {
+  const [probe, setProbe] = useState("");
+  const submit = async (e, testing = false) => {
     e?.preventDefault?.();
     if (!canSubmit) return;
     setBusy(true);
     try {
-      await onSubmit({ type, host, port, database, username, password, ssl, sshProfileId, name, saveProfile, queryTimeout });
+      const info = await onSubmit({ testing, environment, readOnly, type, host, port, database, username, password, ssl, sshProfileId, name, saveProfile, queryTimeout });
+      if (testing && info) setProbe(t("登录及基础读取通过") + " · " + info.probe + (info.tunnel ? " · SSH" : ""));
     } finally {
       setBusy(false);
     }
@@ -58,7 +63,7 @@ export function ConnectForm({ initialProfile, sshProfiles, onSubmit, onCancel })
   const canSubmit = isFile ? database.trim().length > 0 : host.trim().length > 0;
 
   return (
-    <form ref={formRef} onSubmit={submit} style={dbStyles.form}>
+    <form onChange={() => setProbe("")} ref={formRef} onSubmit={submit} style={dbStyles.form}>
       <div style={dbStyles.formTitle}>{initialProfile ? t("编辑数据库连接") : t("新建数据库连接")}</div>
       {initialProfile && <div>{t("保存后对下次连接生效，当前连接不受影响。")}</div>}
 
@@ -126,11 +131,23 @@ export function ConnectForm({ initialProfile, sshProfiles, onSubmit, onCancel })
         </label>
       </div>
 
+      <label style={dbStyles.checkRow}>{t("环境")}
+        <select style={inputStyle} value={environment} onChange={e => setEnvironment(e.target.value)}>
+          {["none", "production", "test", "development"].map(env => <option key={env} value={env}>{environmentLabel(env)}</option>)}
+        </select>
+      </label>
+      <label style={dbStyles.checkRow}>
+        <input type="checkbox" checked={readOnly} onChange={e => setReadOnly(e.target.checked)} />
+        {initialProfile ? t("只读（下次连接生效）") : t("只读")}
+      </label>
       {!initialProfile && <label style={dbStyles.checkRow}>
         <input type="checkbox" checked={saveProfile} onChange={(e) => setSaveProfile(e.target.checked)} />{t("保存为数据库资源（下次一键连接）")}</label>
       }
 
+      {probe && <div role="status">{probe}</div>}
       <div style={dbStyles.formActions}>
+        <button type="button" style={dbStyles.btnSecondary} disabled={busy || !canSubmit}
+          onClick={e => { setProbe(""); submit(e, true); }}>{t("测试连接")}</button>
         <button type="button" onClick={onCancel} style={dbStyles.btnSecondary}>{t("取消 (Esc)")}</button>
         <button type="submit" disabled={busy || !canSubmit} style={dbStyles.btnPrimary}>{busy ? (initialProfile ? t("保存中…") : t("连接中…")) : (initialProfile ? t("保存") : t("连接"))}</button>
       </div>

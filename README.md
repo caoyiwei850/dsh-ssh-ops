@@ -8,10 +8,12 @@
 
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![DSH](https://img.shields.io/badge/DeepSeek%20Harness-plugin-blue)
-![version](https://img.shields.io/badge/version-0.4.19-blue)
+![version](https://img.shields.io/badge/version-0.4.20-blue)
 [![dsh.so risk](https://www.dsh.so/badge/dsh-ssh-ops.svg)](https://www.dsh.so/artifact/dsh-ssh-ops/)
 [![dsh.so install · dsh 0.2.2-rc.1](https://cdn.dsh.so/badge/install/dsh-ssh-ops@0.2.2-rc.1.svg)](https://www.dsh.so/artifact/dsh-ssh-ops/?ref=badge-install)
 [![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/caoyiwei850/dsh-ssh-ops)
+
+> **v0.4.20** 新增数据库只读与临时写入授权、对话绑定、脱敏操作日志和多标签 SQL 编辑器（#72）。详见[更新日志](CHANGELOG.md)。
 
 > **v0.4.19** 修复空闲终端拖慢上传并发的问题（#71），补全周期 checkpoint 持久化、大文件独立上传连接、陈旧锁自动回收与上传速率/ETA 展示。详见[更新日志](CHANGELOG.md)。
 
@@ -111,6 +113,18 @@ DSH 自身权限机制仍然有效。本插件额外阻止 Agent 工具执行明
 
 **删除可逆化（`rm` → 确认后进远端回收站）**：Agent 发起的删除依然**必须过人手**——*简单* `rm`/`unlink`/`rmdir`（单条命令、显式字面路径、无管道/重定向/glob/变量展开）照常触发操作者确认（会话内打断式审批，见下），批准时执行的是**可恢复的移动**：目标被 `mv` 进服务器上的 `~/.dsh-trash/`，并在该目录的 `manifest.tsv` 里记录原绝对路径与时间；24 小时后的过期项会在下一次有新文件进回收站时顺带真删（**不在服务器上安装任何定时任务**）。也就是说 **Agent 发起的简单删除不会真正发生**——误删（包括人看错主机或路径）都能从回收站 `mv` 回来；要彻底删除，由操作者自己在终端执行 `rm`（人工输入不经过此拦截，边界不变）。`ssh_exec` 与 `sftp_delete` 均走此路径，确认文案会注明「批准 = 移入回收站」。复合命令、`find -delete`、`shred` 等无法安全改写的删除照常走审批（批准 = 原命令真跑）。
 
+**数据库权限与操作日志（v0.4.20，#72）**
+
+- 新建连接和 AI 的 `db_connect` 默认只读，旧资源未设置权限时保留读写。编辑资源影响下次连接，查询区切换只影响当前连接。启用读写后，使用该连接的所有对话和面板都可写入。存在进行中的写入或事务时，请先等操作结束或提交、回滚事务。
+- 勾选「仅当前对话」可查看该对话建立或使用过的活动连接。面板每 5 秒刷新，也可手动刷新。关联用于筛选。点击「绑定当前对话」后，该对话的 AI 数据库工具仅可操作绑定连接，仍允许回滚已有事务。绑定断开时需人工重新绑定或解除。绑定仅在当前宿主进程有效，人工操作仍可切换目标。
+- 连接可标记生产、测试或开发环境。查询区的共用开关可选择写入一次、5 分钟、30 分钟或直到断开。一次授权按一次写入尝试消耗，禁止批量多语句和显式事务。限时授权到期后禁止新写入和提交，已开始的操作不强制中断，未提交事务可回滚。没有同层 WHERE 的 UPDATE、DELETE 需在面板二次确认，AI 不能代为确认。请自行核对条件是否真的限制了影响范围。
+- 只读检查覆盖插件数据库写入入口，Redis 只放行常用读取命令，MongoDB 只放行 find、findOne 和 countDocuments。SQL 查询沿用词法检查，无法防止所有函数副作用，也不限制独立 SSH 命令。生产库请配合数据库只读账号。SQLite 默认启用引擎的 query_only，插件仅在同步执行获准的写入时暂时关闭，结束或失败后恢复。
+- 「操作日志」按对话、日期、来源和数据库筛选，可搜索连接 ID、操作、事务 ID 和 SQL 关键字，导出筛选后的 CSV 或 JSON。宿主保存目标地址、库名、账号、会话 ID、SQL 结构、耗时、可用行数和错误码，隐藏 SQL 标识符与字面量，不存绑定参数或结果集。默认保留 30 天、最多 1000 条，缩短期限会清理旧记录。点击日志可定位活动连接或筛选同一对话的数据库记录。
+- 临时 SSH 隧道按服务器地址、端口、账号和跳板配置区分，重连后可复用历史及收藏；旧的临时 ID 无法可靠映射，原数据保留。本地查询历史默认脱敏，最多 50 条，可以关闭、清空或主动开启原文记录。旧版本保留的原文不会在升级时批量删除。分组收藏会单独保存 SQL 原文到浏览器本地，请勿收藏含凭据的语句。
+- 编辑器可开多个临时标签，支持基本 SQL 高亮、关键字和表名补全（Tab 接受）、基础格式化、选中执行。切换连接前请保存重要语句。结果支持当前页搜索、列排序、双击复制单元格或复制筛选结果。点击表名后选「结构」可查看驱动提供的字段、主键、索引、注释和建表语句。PostgreSQL 系列显示字段草稿。
+- 保存前可「测试连接」，验证登录、所选隧道和元数据读取（Redis 使用 DBSIZE）。不测试写入权限，不保存数据库配置。临时数据库连接自动关闭，新建的 SSH 连接可继续使用。网络 SQL 查询支持请求取消，不保证服务端瞬时停止。SQLite 同步查询、写入及导出不显示停止按钮。
+- 常见恒真、OR、IN、BETWEEN、LIKE，以及单独的范围比较、不等式和 IS NOT NULL 等宽条件会触发人工确认。检测是启发式的，不计算实际影响行数。限时授权过期后可从状态栏回滚待处理事务。
+
 **危险 SQL 可恢复化**：`db_execute` 的高危 SQL（`DROP`/`TRUNCATE`/`SHUTDOWN`，按语句动词识别）依旧绝不执行，但拦截瞬间会**自动备份**受影响的表——行数据经只读导出通道落盘（SSH 连接的库写到远端 `/tmp/dsh-backup-*.csv`，直连的库写到 DSH 宿主临时目录），MySQL/SQLite 还会附带建表 DDL（PostgreSQL 暂无 DDL 来源）；`DROP DATABASE` 会逐表备份（上限 20 张，超出明示）。其中 **`DROP TABLE` 进一步转为隔离改名**：备份完成后自动 `RENAME` 为 `<表名>_to_be_dropped_<日期>`（重名自动加序号），数据原样保留、可随时改回。**Agent 永远无法完成真正的删除**——隔离表的最终 `DROP` 只接受面板（人工）发起，Agent 再次发起会被明确拦截。备份/隔离清单会完整出现在工具结果里；备份失败时同样如实标注（隔离改名本身可逆，所以不因备份失败而放弃）。
 
 Agent 命中上述黑名单时不会被静默拒绝：整个工具调用会在会话内**挂起**，由宿主的原生审批通道向操作者弹出生成式确认（含完整命令、所在主机、风险类别与「批准 / 拒绝」）。**Agent 在等答复期间寸步难行**——不能重试、不能换写法绕行、也不能并行推进其它操作，人不在场时调用按拒绝处理（fail-closed）；批准一次性生效、只对刚才那条命令和那台机器有效，用完即焚。危险命令若在传输中断后结果不明，不会被透明重放，而是报告需人工核实的失败。批准简单 `rm` 时实际执行的是进回收站的可逆移动（见上）；宿主没有审批通道时同样拒绝并明示原因。普通运维操作（配置 SSL、安装软件包、修改配置、重载服务等）不受影响。
@@ -130,7 +144,7 @@ Agent 命中上述黑名单时不会被静默拒绝：整个工具调用会在�
 ### 从 GitHub 安装
 
 ```bash
-dsh plugin --profile web add github:caoyiwei850/dsh-ssh-ops#v0.4.19
+dsh plugin --profile web add github:caoyiwei850/dsh-ssh-ops#v0.4.20
 ```
 
 git 渠道装的是源码，安装期由 `prepare` 钩子自动执行 `npm run build` 生成入口 `lib/`，无需手动构建。**注意：pnpm ≥ 10 默认拦截依赖包的构建脚本**——若重启后 SSH 标签未出现，按 [INSTALL.md](INSTALL.md) 第 3 步检查 `node_modules/dsh-ssh-ops/lib/`：缺失说明构建被拦，进入该包目录执行 `npm install && npm run build`（或在该 profile 的 pnpm 配置 `onlyBuiltDependencies` 中放行 `dsh-ssh-ops`）后重启即可。
@@ -145,14 +159,14 @@ dsh web
 
 ### 从发布压缩包安装
 
-从 [GitHub Releases](https://github.com/caoyiwei850/dsh-ssh-ops/releases/tag/v0.4.19) 下载 `dsh-ssh-ops-0.4.19.tgz` 后：
+从 [GitHub Releases](https://github.com/caoyiwei850/dsh-ssh-ops/releases/tag/v0.4.20) 下载 `dsh-ssh-ops-0.4.20.tgz` 后：
 
 ```bash
-dsh plugin --profile web add /path/to/dsh-ssh-ops-0.4.19.tgz
+dsh plugin --profile web add /path/to/dsh-ssh-ops-0.4.20.tgz
 dsh web
 ```
 
-`dsh-ssh-ops-0.4.19.zip` 适用于离线审阅或二次开发；解压后在目录中执行 `npm install`（构建自动完成）。
+`dsh-ssh-ops-0.4.20.zip` 适用于离线审阅或二次开发；解压后在目录中执行 `npm install`（构建自动完成）。
 
 ## 使用方式
 
@@ -285,8 +299,8 @@ npm run pack:release
 
 生成物位于 `release/`：
 
-- `dsh-ssh-ops-0.4.19.tgz`：可直接被 DSH 安装。
-- `dsh-ssh-ops-0.4.19.zip`：完整离线源码包。
+- `dsh-ssh-ops-0.4.20.tgz`：可直接被 DSH 安装。
+- `dsh-ssh-ops-0.4.20.zip`：完整离线源码包。
 
 ## 许可
 

@@ -6,7 +6,7 @@
 import { defineDomain, domainTable } from "@deepseek-ai/dsh-storage-domain";
 import { z } from "zod";
 import { normalizeAllowList, normalizeExactRules, normalizePolicy } from "../safety.js";
-import { featureSettingsSchema, proxyConfigSchema } from "../schemas.js";
+import { dbEnvironmentSchema, dbAuditEntrySchema, featureSettingsSchema, proxyConfigSchema } from "../schemas.js";
 
 export const profileRecordSchema = z.object({
   name: z.string(),
@@ -80,6 +80,8 @@ export const credentialDomainSpec = defineDomain({
   tables: { credentials: domainTable(credentialRecordSchema) }
 });
 export const dbProfileRecordSchema = z.object({
+  environment: dbEnvironmentSchema.optional(),
+  readOnly: z.boolean().optional(),
   name: z.string(),
   type: z.enum(["mysql", "postgresql", "opengauss", "sqlite", "clickhouse", "redis", "mongodb"]),
   // SQLite records carry their file path in `database` and leave these empty.
@@ -94,6 +96,14 @@ export const dbProfileRecordSchema = z.object({
   queryTimeoutMs: z.number().int().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string()
+});
+export const dbAuditDomainSpec = defineDomain({
+  name: "db_ops_audit",
+  version: 1,
+  tables: {
+    events: domainTable(dbAuditEntrySchema),
+    settings: domainTable(z.object({ days: z.number().int().positive() }))
+  }
 });
 export const dbProfileDomainSpec = defineDomain({
   name: "db_ops_profiles",

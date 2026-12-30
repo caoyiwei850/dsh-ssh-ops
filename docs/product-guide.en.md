@@ -6,7 +6,7 @@
 
 > Drive your servers from the DSH main conversation while keeping a real interactive terminal on the right — plus file management, port forwarding, database access, and multi-server batch execution, all in one plugin.
 
-**Version 0.4.19** · MIT License · [GitHub repository](https://github.com/caoyiwei850/dsh-ssh-ops) · [Releases](https://github.com/caoyiwei850/dsh-ssh-ops/releases)
+**Version 0.4.20** · MIT License · [GitHub repository](https://github.com/caoyiwei850/dsh-ssh-ops) · [Releases](https://github.com/caoyiwei850/dsh-ssh-ops/releases)
 
 ---
 
@@ -69,7 +69,7 @@ The AI in the main conversation gains **40 tools** in total (see the appendix fo
 **GitHub channel (recommended)**:
 
 ```bash
-dsh plugin --profile web add github:caoyiwei850/dsh-ssh-ops#v0.4.19
+dsh plugin --profile web add github:caoyiwei850/dsh-ssh-ops#v0.4.20
 ```
 
 This installs source and builds automatically during install. Note that pnpm ≥ 10 blocks build scripts of dependencies by default — if the SSH tab does not appear after a restart, go into `node_modules/dsh-ssh-ops/`, run `npm install && npm run build`, and restart (see [INSTALL.md](../INSTALL.md) for details).
@@ -218,6 +218,8 @@ When the blocklist triggers, the whole tool call **suspends in the conversation*
 
 ### 6.5 Database engineering
 
+- New connections start read-only. Existing profiles without a mode retain write access. Operator and AI share write grants for one attempt, 5 minutes, 30 minutes or until disconnect.
+- Bind a chat to limit its AI database tools to one connection. Filter the activity log by chat, connection, source or date and export CSV or JSON. Query history is masked by default. Saved SQL favorites keep the original text locally.
 - `db_query` is a lexically enforced **true read-only gate**: blocks write-verb subqueries, PG data-modifying CTEs, `SELECT INTO`, and `FOR UPDATE` locking reads; keywords inside string literals are never misfired on;
 - Streaming truncation defaults to 200 rows + 30 s timeout (environment variable `DSH_SSH_OPS_MAX_DB_ROWS` raises it up to 5000); a per-connection `query_timeout_ms` widens the deadline for slow databases (`0` = unlimited);
 - Interactive transactions `db_tx_begin/execute/commit/rollback` (exclusive connection, auto-rollback after 5 minutes idle);
@@ -285,4 +287,4 @@ Omitting `connection_id` / `db_connection_id` targets the currently active conne
 
 ---
 
-*This document matches v0.4.19; for the fine detail consult the [README](../README.en.md) and the [CHANGELOG](../CHANGELOG.md).*
+*This document matches v0.4.20; for the fine detail consult the [README](../README.en.md) and the [CHANGELOG](../CHANGELOG.md).*

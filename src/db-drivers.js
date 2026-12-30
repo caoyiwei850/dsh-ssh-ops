@@ -52,7 +52,7 @@ export function needsNetwork(type) {
  * extra field for it.
  * @param database - absolute or relative path of the SQLite file.
  */
-export async function openSqlite(database) {
+export async function openSqlite(database, readOnly = false) {
   if (typeof database !== "string" || database.trim() === "") {
     throw new Error(t("SQLite 连接需要填写数据库文件路径（database 字段）"));
   }
@@ -62,7 +62,7 @@ export async function openSqlite(database) {
   } catch (error) {
     throw new Error(t(`当前宿主的 Node.js 不提供内置 SQLite（node:sqlite）：${error.message}`));
   }
-  const db = new sqlite.DatabaseSync(database, { enableForeignKeyConstraints: true });
+  const db = new sqlite.DatabaseSync(database, { enableForeignKeyConstraints: true, readOnly });
   return db;
 }
 
@@ -306,6 +306,7 @@ export async function clickhouseDescribeTable(record, table, options = {}) {
     nullable: /^Nullable\(/.test(String(row.type ?? "")),
     key: row.is_in_primary_key === 1 || row.is_in_primary_key === "1" ? "PRI" : undefined,
     default: row.default_expression ? String(row.default_expression) : undefined,
+    ...(row.comment ? { comment: String(row.comment) } : {}),
     extra: row.default_type ?? null
   }));
 }

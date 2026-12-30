@@ -82,10 +82,10 @@ export function downloadCsv(fileName, columns, rows) {
   URL.revokeObjectURL(url);
 }
 
-export function formatStructure(s) {
+export function formatStructure(s, type) {
   const lines = [t(`${s.table} — ${s.columns?.length ?? 0} 列`)];
   for (const c of s.columns ?? []) {
-    lines.push(`  ${c.name}  ${c.type}${c.nullable ? "" : " NOT NULL"}${c.default != null ? ` DEFAULT ${c.default}` : ""}`);
+    lines.push(`  ${c.name}  ${c.type}${c.nullable ? "" : " NOT NULL"}${c.default != null ? ` DEFAULT ${c.default}` : ""}${c.key ? " · " + c.key : ""}${c.comment ? " — " + c.comment : ""}`);
   }
   if (s.indexes?.length) {
     lines.push("indexes:");
@@ -105,5 +105,12 @@ export function formatStructure(s) {
     if (bits.length) lines.push(`stats: ${bits.join(", ")}`);
   }
   if (s.ddl) lines.push("", s.ddl);
+  else if (["postgresql", "opengauss"].includes(type) && s.columns?.length) {
+    const quote = name => '"' + name.replaceAll('"', '""') + '"';
+    const columns = s.columns.map(c => "  " + quote(c.name) + " " + c.type +
+      (c.default != null ? " DEFAULT " + c.default : "") + (c.nullable ? "" : " NOT NULL"));
+    lines.push("", "-- " + t("字段定义草稿，不含完整约束"),
+      "CREATE TABLE " + s.table.split(".").map(quote).join(".") + " (\n" + columns.join(",\n") + "\n);");
+  }
   return lines.join("\n");
 }

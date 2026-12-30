@@ -9,14 +9,16 @@ export function toolConversationId(execution) {
 }
 
 export function currentToolConversationId() {
-  return conversation.getStore();
+  return conversation.getStore()?.id;
 }
+
+export function inToolCall() { return conversation.getStore() !== undefined; }
 
 export function defineConversationTool(options) {
   return defineTool({
     ...options,
     execute(args, execution) {
-      return conversation.run(toolConversationId(execution), () => options.execute(args, execution));
+      return conversation.run({ id: toolConversationId(execution) }, () => options.execute(args, execution));
     }
   });
 }

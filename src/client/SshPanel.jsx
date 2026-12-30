@@ -634,7 +634,7 @@ export function SshPanel({ api, credentials, viewId = DEFAULT_VIEW_ID, viewSigna
         </TabErrorBoundary>}
         {showDatabase && <TabErrorBoundary key="database">
           <div style={{ ...panelStyles.tabPane, display: tab === "database" ? "flex" : "none" }}>
-            <SshDatabase api={api} />
+            <SshDatabase api={api} conversationId={conversationId} />
           </div>
         </TabErrorBoundary>}
         {showLogs && <TabErrorBoundary key="logs">

@@ -86,6 +86,7 @@ function makeService({ credentials, dbProfiles }) {
   assert.equal(minimal.ok, true);
   const minimalId = minimal.value.profile.dbProfileId;
   const minimalRecord = dbProfiles.get(minimalId);
+  assert.equal(minimalRecord.readOnly, true);
   assert.equal(minimalRecord.database, null);
   assert.equal(minimalRecord.username, null);
   assert.equal(minimalRecord.sshProfileId, null);
@@ -94,6 +95,11 @@ function makeService({ credentials, dbProfiles }) {
     minimalRecord,
     "an all-null DB profile round-trips through the boot-time schema"
   );
+
+  const legacy = { ...minimalRecord };
+  delete legacy.readOnly;
+  await dbProfiles.put(minimalId, legacy);
+  assert.equal((await service.dbProfilePublic(minimalId, legacy)).readOnly, false);
 
   // Fully-populated request, plus an update that clears the optionals again.
   const sshProfileId = "00000000-0000-4000-8000-000000000002";
@@ -104,6 +110,7 @@ function makeService({ credentials, dbProfiles }) {
   });
   assert.equal(full.ok, true);
   const fullRecord = dbProfiles.get(minimalId);
+  assert.equal(fullRecord.readOnly, false);
   assert.equal(fullRecord.host, "10.0.0.8", "host is trimmed");
   assert.equal(fullRecord.database, "appdb");
   assert.equal(fullRecord.sshProfileId, sshProfileId);
