@@ -134,14 +134,24 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           npm publish "./release/$(node -p "require('./package.json').name")-$(node -p "require('./package.json').version").tgz" --access public
-      - name: Create GitHub Release with the same tarball and source archive
+      - name: Create or update GitHub Release with the same assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           notes=".github/releases/$GITHUB_REF_NAME.md"
-          args=(--generate-notes)
+          assets=(release/*.tgz release/*.zip release/*.sha256)
           if [[ -f "$notes" ]]; then
             tail -n +3 "$notes" > "$RUNNER_TEMP/release-body.md"
-            args=(--title "$(head -n 1 "$notes")" --notes-file "$RUNNER_TEMP/release-body.md")
+            title="$(head -n 1 "$notes")"
           fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag release/*.tgz release/*.zip release/*.sha256 "${args[@]}"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+            if [[ -f "$notes" ]]; then
+              gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file "$RUNNER_TEMP/release-body.md"
+            fi
+            gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          elif [[ -f "$notes" ]]; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$title" --notes-file "$RUNNER_TEMP/release-body.md" --latest "${assets[@]}"
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --latest "${assets[@]}"
+          fi
