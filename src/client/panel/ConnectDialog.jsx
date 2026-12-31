@@ -7,6 +7,20 @@ import { refreshConnections } from "./connections.js";
 import { panelStyles } from "./styles.js";
 const { useEffect, useRef, useState } = React;
 
+const EXPANDED_GROUPS_KEY = "dsh-ssh-ops.expanded-groups";
+
+function loadExpandedGroups() {
+  try {
+    const saved = globalThis.localStorage?.getItem(EXPANDED_GROUPS_KEY);
+    if (!saved) return new Set();
+    const parsed = JSON.parse(saved);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((item) => typeof item === "string" && (item === "ungrouped" || item.startsWith("group:"))));
+  } catch {
+    return new Set();
+  }
+}
+
 export function ConnectDialog({ api, credentials, onClose, onConnected }) {
   const [form, setForm] = useState({
     name: "",
@@ -19,6 +33,9 @@ export function ConnectDialog({ api, credentials, onClose, onConnected }) {
     privateKey: "",
     passphrase: ""
   });
+  const [mode, setMode] = useState("saved");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [expandedGroups, setExpandedGroups] = useState(loadExpandedGroups);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [status, setStatus] = useState(null);
@@ -26,33 +43,42 @@ export function ConnectDialog({ api, credentials, onClose, onConnected }) {
   const [profiles, setProfiles] = useState([]);
   const [sharedCredentials, setSharedCredentials] = useState([]);
   const [selectedProfileId, setSelectedProfileId] = useState("");
-  const profilePickerRef = useRef(null);
   // Off by default: joining a live connection makes this pane share that
   // connection's single shell, so both panes would mirror each other and the
   // operator could not work in them independently. Opting in is for deliberately
   // watching the agent in the same shell.
   const [reuseExisting, setReuseExisting] = useState(false);
   const keyFileInputRef = useRef(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [showProxyJump, setShowProxyJump] = useState(false);
-  const [proxyJumps, setProxyJumps] = useState([]);
+  const [savedJumps, setSavedJumps] = useState([]);
+  const [temporaryJumps, setTemporaryJumps] = useState([]);
+  const savedMode = mode === "saved" && profiles.length > 0;
+  const proxyJumps = savedMode ? savedJumps : temporaryJumps;
+  const setProxyJumps = savedMode ? setSavedJumps : setTemporaryJumps;
 
   useEffect(() => {
     let alive = true;
     Promise.all([api.profileList(), api.credentialList?.() ?? { credentials: [] }]).then(([profileResult, credentialResult]) => {
       if (!alive) return;
-      setProfiles(profileResult.profiles);
+      const list = profileResult.profiles ?? [];
+      setProfiles(list);
       setSharedCredentials(credentialResult.credentials ?? []);
+      if (list.length === 0) setMode("temporary");
     }).catch(() => {});
     return () => { alive = false; };
   }, [api]);
 
   useEffect(() => {
-    const dismiss = (event) => {
-      if (profilePickerRef.current && !profilePickerRef.current.contains(event.target)) profilePickerRef.current.open = false;
+    const onKeyDown = (event) => {
+      if (event.key === "Escape" && !busy) {
+        event.preventDefault();
+        onClose();
+      }
     };
-    document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
-  }, []);
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [busy, onClose]);
 
   const set = (key) => (event) => setForm((f) => ({ ...f, [key]: event.target.value }));
 
@@ -64,7 +90,25 @@ export function ConnectDialog({ api, credentials, onClose, onConnected }) {
     setProxyJumps((hops) => hops.map((hop, i) => i === index ? { ...hop, [key]: value } : hop));
   };
 
-  const submit = async () => {
+  const toggleGroup = (key) => {
+    if (searchQuery.trim()) return;
+    setExpandedGroups((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      try {
+        globalThis.localStorage?.setItem(EXPANDED_GROUPS_KEY, JSON.stringify([...next]));
+      } catch {}
+      return next;
+    });
+  };
+
+  const submit = async (overrideProfileId) => {
+    if (busy) return;
+    const targetProfileId = typeof overrideProfileId === "string"
+      ? overrideProfileId
+      : (mode === "saved" ? selectedProfileId : "");
+    if (savedMode && !targetProfileId) return;
     // Temporary connections carry the key inline: reject a truncated or
     // empty-shell paste up front instead of surfacing it as a bare auth
     // failure 20 seconds later. Saved profiles keep their keys server-side.
@@ -72,7 +116,7 @@ export function ConnectDialog({ api, credentials, onClose, onConnected }) {
       setError(t("请选择每台跳板服务器"));
       return;
     }
-    if (!selectedProfileId && !form.credentialId) {
+    if (!targetProfileId && !form.credentialId) {
       for (const secret of [form.privateKey]) {
         const problem = privateKeyProblem(secret, form.passphrase);
         if (problem) {
@@ -86,8 +130,8 @@ export function ConnectDialog({ api, credentials, onClose, onConnected }) {
     sshUiSetError(null);
     setStatus(t("正在连接服务器，最多需要 20 秒…"));
     try {
-      const connection = selectedProfileId
-        ? await api.profileConnect({ profileId: selectedProfileId, readyTimeout: 15000, retries: 0, reuseExisting: reuseExisting && proxyJumps.length === 0, ...(proxyJumps.length > 0 ? { proxyJumpProfileIds: proxyJumps.map((hop) => hop.profileId) } : {}) })
+      const connection = targetProfileId
+        ? await api.profileConnect({ profileId: targetProfileId, readyTimeout: 15000, retries: 0, reuseExisting: reuseExisting && proxyJumps.length === 0, ...(proxyJumps.length > 0 ? { proxyJumpProfileIds: proxyJumps.map((hop) => hop.profileId) } : {}) })
         : await api.connect({
             host: form.host.trim(),
             port: Number(form.port) || 22,
@@ -222,55 +266,134 @@ export function ConnectDialog({ api, credentials, onClose, onConnected }) {
   const selectProfile = (id) => {
     setSelectedProfileId(id);
     setError(null);
-    if (profilePickerRef.current) profilePickerRef.current.open = false;
   };
 
+  const query = searchQuery.trim().toLowerCase();
+  const filteredProfiles = query
+    ? profiles.filter((p) => [p.name, p.host, `${p.host}:${p.port}`, p.username, p.groupName].some((v) => v?.toLowerCase().includes(query)))
+    : profiles;
+  const hasCustomGroups = profiles.some((p) => p.groupId);
+  const visibleSelection = filteredProfiles.some(p => p.profileId === selectedProfileId &&
+    (query || !hasCustomGroups || expandedGroups.has(p.groupId ? `group:${p.groupId}` : "ungrouped")));
   const profileGroups = new Map();
-  for (const profile of profiles) {
-    const key = profile.groupId ?? "";
+  for (const profile of filteredProfiles) {
+    const key = profile.groupId ? `group:${profile.groupId}` : "ungrouped";
     if (!profileGroups.has(key)) profileGroups.set(key, { name: profile.groupName || t("未分组"), profiles: [] });
     profileGroups.get(key).profiles.push(profile);
   }
-  const selectedProfile = profiles.find((profile) => profile.profileId === selectedProfileId);
+
+  const renderServerRow = (profile) => {
+    const selected = selectedProfileId === profile.profileId;
+    return (
+      <div
+        key={profile.profileId}
+        onClick={() => selectProfile(profile.profileId)}
+        onDoubleClick={() => { if (!busy) void submit(profile.profileId); }}
+        style={{ ...panelStyles.savedServerRow, ...(selected ? panelStyles.savedServerRowSelected : {}) }}
+      >
+        <div style={panelStyles.savedServerInfo}>
+          <div style={panelStyles.savedServerName}>{profile.name || profile.host}</div>
+          <div style={panelStyles.savedServerAddr}>{profile.username}@{profile.host}:{profile.port}</div>
+        </div>
+        <button
+          type="button"
+          disabled={busy}
+          className="dsh-ssh-ops-connect-quick"
+          onDoubleClick={event => event.stopPropagation()}
+          onClick={(event) => { event.stopPropagation(); void submit(profile.profileId); }}
+          style={panelStyles.savedQuickBtn}
+        >
+          {t("连接")}
+        </button>
+      </div>
+    );
+  };
 
   return (
     <div style={panelStyles.dialogBackdrop}>
       <div style={panelStyles.dialog} onClick={(e) => e.stopPropagation()}>
         <div style={panelStyles.dialogTitle}>{t("连接服务器")}</div>
         {profiles.length > 0 && (
-          <div style={panelStyles.savedProfileRow}>
-            <div style={{ ...panelStyles.field, flex: 1, minWidth: 0 }}>
-              <span>{t("已保存的服务器（单选连接）")}</span>
-              <details ref={profilePickerRef} style={panelStyles.profilePickerWrap} onKeyDown={(event) => {
-                if (event.key === "Escape") { event.stopPropagation(); profilePickerRef.current.open = false; profilePickerRef.current.querySelector("summary")?.focus(); }
-              }}>
-                <summary style={panelStyles.profilePickerTrigger}>
-                  {selectedProfile ? `${selectedProfile.name || selectedProfile.host} — ${selectedProfile.username}@${selectedProfile.host}:${selectedProfile.port}` : t("选择一台服务器…")}
-                </summary>
-                <div style={panelStyles.profilePicker}>
-                  <button type="button" onClick={() => selectProfile("")} aria-pressed={!selectedProfileId} style={panelStyles.profileChoice}>{t("临时连接")}</button>
-                  {[...profileGroups.entries()].map(([key, group]) => (
-                    <details key={key}>
-                      <summary style={panelStyles.profileGroup}>{group.name} ({group.profiles.length})</summary>
-                      {group.profiles.map((profile) => (
-                        <button type="button" key={profile.profileId} onClick={() => selectProfile(profile.profileId)} aria-pressed={selectedProfileId === profile.profileId} style={panelStyles.profileChoice}>
-                          {selectedProfileId === profile.profileId ? "✓ " : ""}{profile.name || profile.host} — {profile.username}@{profile.host}:{profile.port}
-                        </button>
-                      ))}
-                    </details>
-                  ))}
-                </div>
-              </details>
-            </div>
-            {selectedProfileId && (
-              <label style={panelStyles.reuseToggle} title={t("默认各自一条独立通道；勾选后本栏将加入已打开的那条连接，与另一栏共用同一个终端")}>
-                <input type="checkbox" checked={reuseExisting} onChange={(event) => setReuseExisting(event.target.checked)} />
-                <span>{t("复用已打开的连接")}</span>
-              </label>
-            )}
+          <div style={panelStyles.dialogModeTabs} role="tablist">
+            <button type="button" role="tab" disabled={busy} aria-selected={mode === "saved"} onClick={() => { setMode("saved"); setError(null); }} style={mode === "saved" ? panelStyles.dialogModeTabActive : panelStyles.dialogModeTab}>
+              {t("已保存的服务器")}
+            </button>
+            <button type="button" role="tab" disabled={busy} aria-selected={mode === "temporary"} onClick={() => { setMode("temporary"); setError(null); }} style={mode === "temporary" ? panelStyles.dialogModeTabActive : panelStyles.dialogModeTab}>
+              {t("临时连接")}
+            </button>
           </div>
         )}
-        {!selectedProfileId && <><div style={panelStyles.temporaryTitle}>{t("临时连接（不会保存）")}</div><div style={panelStyles.formRow}>
+        {mode === "saved" && profiles.length > 0 && (
+          <>
+            <input
+              type="search"
+              autoFocus
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder={t("按名称、地址或分组搜索服务器")}
+              aria-label={t("搜索服务器")}
+              style={panelStyles.input}
+            />
+            <div style={panelStyles.savedListWrap}>
+              {filteredProfiles.length === 0 ? (
+                <div style={{ padding: "18px 8px", textAlign: "center", fontSize: 12, color: "var(--dsh-ssh-ops-muted, #8b93a1)" }}>{t("没有匹配的服务器。")}</div>
+              ) : !hasCustomGroups ? (
+                filteredProfiles.map(renderServerRow)
+              ) : (
+                [...profileGroups.entries()].map(([key, group]) => {
+                  const collapsed = !query && !expandedGroups.has(key);
+                  return (
+                    <div key={key} style={panelStyles.savedGroupBox}>
+                      <button type="button" onClick={() => toggleGroup(key)} aria-expanded={!collapsed} style={panelStyles.savedGroupBtn}>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <svg
+                            width="14"
+                            height="14"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            aria-hidden="true"
+                            style={{ flexShrink: 0, opacity: 0.72, transform: collapsed ? "rotate(0deg)" : "rotate(90deg)", transition: "transform .14s ease" }}
+                          >
+                            <path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                          <span>{group.name}</span>
+                        </span>
+                        <span style={panelStyles.savedGroupCount}>{group.profiles.length}</span>
+                      </button>
+                      {!collapsed && group.profiles.map(renderServerRow)}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            {showAdvanced && (
+              <div style={panelStyles.advancedPanel}>
+                <label style={{ ...panelStyles.reuseToggle, paddingBottom: 0 }} title={t("默认各自一条独立通道；勾选后本栏将加入已打开的那条连接，与另一栏共用同一个终端")}>
+                  <input type="checkbox" checked={reuseExisting} onChange={(event) => setReuseExisting(event.target.checked)} />
+                  <span>{t("复用已打开的连接")}</span>
+                </label>
+                <div style={panelStyles.proxyJumpSection}>
+                  <button type="button" onClick={() => setShowProxyJump(!showProxyJump)} style={panelStyles.proxyJumpToggle}>{t(`${showProxyJump ? "▼" : "▶"} 跳板机（ProxyJump）${selectedProfileId ? t(" · 留空沿用已保存配置") : ""}`)}</button>
+                  {showProxyJump && (
+                    <div style={panelStyles.proxyJumpList}>
+                      {proxyJumps.map((hop, index) => (
+                        <div key={index} style={panelStyles.proxyJumpRow}>
+                          <select value={hop.profileId} onChange={(e) => updateProxyJump(index, "profileId", e.target.value)} style={panelStyles.input}>
+                            <option value="">{t("选择已保存服务器")}</option>
+                            {profiles.map((profile) => <option key={profile.profileId} value={profile.profileId}>{profile.name} · {profile.username}@{profile.host}:{profile.port}</option>)}
+                          </select>
+                          <button type="button" onClick={() => removeProxyJump(index)} style={panelStyles.btnSmall}>✕</button>
+                        </div>
+                      ))}
+                      <button type="button" onClick={addProxyJump} style={panelStyles.btnSecondary}>{t("＋ 添加跳板")}</button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </>
+        )}
+        {(mode === "temporary" || profiles.length === 0) && <><div style={panelStyles.temporaryTitle}>{t("临时连接（不会保存）")}</div><div style={panelStyles.formRow}>
           <label style={panelStyles.field}>
             <span>{t("名称（可选）")}</span>
             <input value={form.name} onChange={set("name")} placeholder="my-server" style={panelStyles.input} />
@@ -332,9 +455,9 @@ export function ConnectDialog({ api, credentials, onClose, onConnected }) {
             </label>
           </>
         ))}</>}
-        {(
+        {(mode === "temporary" || profiles.length === 0) && (
           <div style={panelStyles.proxyJumpSection}>
-            <button type="button" onClick={() => setShowProxyJump(!showProxyJump)} style={panelStyles.proxyJumpToggle}>{t(`${showProxyJump ? "▼" : "▶"} 跳板机（ProxyJump）${selectedProfileId ? t(" · 留空沿用已保存配置") : ""}`)}</button>
+            <button type="button" onClick={() => setShowProxyJump(!showProxyJump)} style={panelStyles.proxyJumpToggle}>{t(`${showProxyJump ? "▼" : "▶"} 跳板机（ProxyJump）`)}</button>
             {showProxyJump && (
               <div style={panelStyles.proxyJumpList}>
                 {proxyJumps.map((hop, index) => (
@@ -353,22 +476,34 @@ export function ConnectDialog({ api, credentials, onClose, onConnected }) {
         )}
         {status && <div style={panelStyles.dialogStatus} role="status" aria-live="polite">{status}</div>}
         {error && <div style={panelStyles.dialogError} role="alert">{error}</div>}
-        <div style={panelStyles.dialogActions}>
-          <button onClick={onClose} disabled={busy} style={panelStyles.btnSecondary}>{t("取消")}</button>
-          {!selectedProfileId && (
-            <button
-              onClick={submitSaveAndConnect}
-              disabled={busy || !form.host.trim()}
-              style={panelStyles.btnSecondary}
-              title={t("保存为 SSH 资源并连接（名称、主机、认证信息存入本机 DSH 凭据库）")}
-            >
-              {busy ? t("保存中…") : t("保存并连接")}
-            </button>
-          )}
-          <button onClick={submit} disabled={busy || (!selectedProfileId && !form.host.trim())} style={panelStyles.btnPrimary}>
-            {busy ? t("连接中…") : selectedProfileId ? t("连接并打开") : t("临时连接")}
-          </button>
+        <div style={panelStyles.dialogFooter}>
+          <div>
+            {mode === "saved" && profiles.length > 0 && (
+              <button type="button" onClick={() => setShowAdvanced((v) => !v)} style={panelStyles.proxyJumpToggle}>
+                {t(`${showAdvanced ? "▼" : "▶"} 高级连接选项`)}
+              </button>
+            )}
+          </div>
+          <div style={{ ...panelStyles.dialogActions, marginTop: 0 }}>
+            <button onClick={onClose} disabled={busy} style={panelStyles.btnSecondary}>{t("取消")}</button>
+            {(mode === "temporary" || profiles.length === 0) && (
+              <button
+                onClick={submitSaveAndConnect}
+                disabled={busy || !form.host.trim()}
+                style={panelStyles.btnSecondary}
+                title={t("保存为 SSH 资源并连接（名称、主机、认证信息存入本机 DSH 凭据库）")}
+              >
+                {busy ? t("保存中…") : t("保存并连接")}
+              </button>
+            )}
+            {(mode === "temporary" || profiles.length === 0 || visibleSelection) && (
+              <button onClick={() => void submit()} disabled={busy || (savedMode ? !visibleSelection : !form.host.trim())} style={panelStyles.btnPrimary}>
+                {busy ? t("连接中…") : savedMode ? t("连接并打开") : t("临时连接")}
+              </button>
+            )}
+          </div>
         </div>
+        <style>{`.dsh-ssh-ops-connect-quick:hover:not(:disabled){background:var(--dsw-alias-button-primary-fill,#2d6cdf)!important;border-color:var(--dsw-alias-button-primary-fill,#2d6cdf)!important;color:var(--dsw-alias-label-primary-foreground,#fff)!important;}`}</style>
       </div>
     </div>
   );

@@ -17,7 +17,21 @@ import { ActionIcon, Field, GitHubMarkIcon, RefreshIcon, ShieldIcon } from "./re
 import { ResourceEditor } from "./resources/ResourceEditor.jsx";
 import { ImportSourceDialog, OpenSshImportDialog, ResourceBackupDialog } from "./resources/ImportExportDialogs.jsx";
 import { HostKeyPopup, SharedCredentialEditor, UpdateGuidance } from "./resources/ResourceModals.jsx";
-const { useEffect, useState } = React;
+const { useEffect, useId, useRef, useState } = React;
+
+const EXPANDED_GROUPS_KEY = "dsh-ssh-ops.expanded-groups";
+
+function loadExpandedGroups() {
+  try {
+    const saved = globalThis.localStorage?.getItem(EXPANDED_GROUPS_KEY);
+    if (!saved) return new Set();
+    const parsed = JSON.parse(saved);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((item) => typeof item === "string" && (item === "ungrouped" || item.startsWith("group:"))));
+  } catch {
+    return new Set();
+  }
+}
 
 /** Injected at build time from package.json (scripts/build-client.mjs). */
 // eslint-disable-next-line no-undef
@@ -32,9 +46,32 @@ export function SshResources({ api, credentials, pluginManager, openPluginManage
   const [credentialEditor, setCredentialEditor] = useState(null);
   const [backupMode, setBackupMode] = useState(null);
   const [groups, setGroups] = useState([]);
-  // Resource groups begin collapsed, keeping a long server list compact until
-  // the user opens the group they need. This is display-only state.
-  const [expandedGroups, setExpandedGroups] = useState(() => new Set());
+  // Persist group expand/collapse state across visits (display-only).
+  const [expandedGroups, setExpandedGroups] = useState(loadExpandedGroups);
+  const expandedInitRef = useRef(true);
+  const [pendingConfirm, setPendingConfirm] = useState(null);
+  const confirmReturnFocusRef = useRef(null);
+
+  useEffect(() => {
+    if (expandedInitRef.current) { expandedInitRef.current = false; return; }
+    try {
+      globalThis.localStorage?.setItem(EXPANDED_GROUPS_KEY, JSON.stringify([...expandedGroups]));
+    } catch {}
+  }, [expandedGroups]);
+
+  const openConfirm = (config) => {
+    confirmReturnFocusRef.current = globalThis.document?.activeElement instanceof HTMLElement
+      ? globalThis.document.activeElement
+      : null;
+    setPendingConfirm(config);
+  };
+
+  const closeConfirm = () => {
+    setPendingConfirm(null);
+    const target = confirmReturnFocusRef.current;
+    confirmReturnFocusRef.current = null;
+    if (target && target.isConnected) setTimeout(() => target.focus(), 0);
+  };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [editor, setEditor] = useState(null);
@@ -268,17 +305,25 @@ export function SshResources({ api, credentials, pluginManager, openPluginManage
     setConnecting(null);
   };
 
-  const remove = async (profile) => {
-    if (!window.confirm(t(`删除 SSH 资源“${profile.name}”？这会删除该资源保存的凭据，但不会断开已经建立的连接。`))) return;
-    try {
-      await api.profileDelete(profile.profileId);
-      // Also drop the saved host-key trust record so the deleted server does
-      // not linger in the "trusted hosts (not saved as resources)" group.
-      try { await api.forgetHostKey(profile.host, profile.port); } catch {}
-      await refresh();
-    } catch (cause) {
-      setError(cause?.message ?? String(cause));
-    }
+  const remove = (profile) => {
+    openConfirm({
+      title: t("删除服务器"),
+      message: t(`删除 SSH 资源“${profile.name}”？这会删除该资源保存的凭据，但不会断开已经建立的连接。`),
+      confirmLabel: t("删除"),
+      danger: true,
+      onConfirm: async () => {
+        setError(null);
+        try {
+          await api.profileDelete(profile.profileId);
+          // Also drop the saved host-key trust record so the deleted server does
+          // not linger in the "trusted hosts (not saved as resources)" group.
+          try { await api.forgetHostKey(profile.host, profile.port); } catch {}
+          await refresh();
+        } catch (cause) {
+          setError(cause?.message ?? String(cause));
+        }
+      }
+    });
   };
 
   const disconnectProfile = async (profile) => {
@@ -306,28 +351,44 @@ export function SshResources({ api, credentials, pluginManager, openPluginManage
     }
   };
 
-  const deleteGroup = async (group) => {
-    if (!window.confirm(t(`删除分组“${group.name}”？其中 ${group.profileCount} 台服务器会移到“未分组”，不会断开已建立的连接。`))) return;
-    try {
-      await api.groupDelete(group.groupId);
-      await refresh();
-    } catch (cause) {
-      setError(cause?.message ?? String(cause));
-    }
+  const deleteGroup = (group) => {
+    openConfirm({
+      title: t("删除分组"),
+      message: t(`删除分组“${group.name}”？其中 ${group.profileCount} 台服务器会移到“未分组”，不会断开已建立的连接。`),
+      confirmLabel: t("删除"),
+      danger: true,
+      onConfirm: async () => {
+        setError(null);
+        try {
+          await api.groupDelete(group.groupId);
+          await refresh();
+        } catch (cause) {
+          setError(cause?.message ?? String(cause));
+        }
+      }
+    });
   };
 
-  const forgetHost = async (host, port, confirmMessage) => {
-    if (!window.confirm(confirmMessage ?? t(`忘记 ${host}:${port} 的主机指纹？下次连接将重新信任该服务器当前指纹。仅当服务器被合法重装/更换时才应操作。`))) return;
-    const key = `${host}:${port}`;
-    setForgetBusy(key);
-    try {
-      await api.forgetHostKey(host, port);
-      await refresh();
-    } catch (cause) {
-      setError(cause?.message ?? String(cause));
-    } finally {
-      setForgetBusy(null);
-    }
+  const forgetHost = (host, port, confirmMessage) => {
+    openConfirm({
+      title: t("忘记主机指纹"),
+      message: confirmMessage ?? t(`忘记 ${host}:${port} 的主机指纹？下次连接将重新信任该服务器当前指纹。仅当服务器被合法重装/更换时才应操作。`),
+      confirmLabel: t("删除"),
+      danger: true,
+      onConfirm: async () => {
+        setError(null);
+        const key = `${host}:${port}`;
+        setForgetBusy(key);
+        try {
+          await api.forgetHostKey(host, port);
+          await refresh();
+        } catch (cause) {
+          setError(cause?.message ?? String(cause));
+        } finally {
+          setForgetBusy(null);
+        }
+      }
+    });
   };
 
   const copyHostFingerprint = async (host, port, fingerprint) => {
@@ -342,14 +403,22 @@ export function SshResources({ api, credentials, pluginManager, openPluginManage
     }
   };
 
-  const removeSharedCredential = async (item) => {
-    if (!window.confirm(t(`删除共享凭据“${item.name}”？仍被服务器或跳板机引用时不会删除。`))) return;
-    try {
-      await api.credentialDelete(item.credentialId);
-      await refresh({ showLoading: false });
-    } catch (cause) {
-      setError(cause?.message ?? String(cause));
-    }
+  const removeSharedCredential = (item) => {
+    openConfirm({
+      title: t("删除共享凭据"),
+      message: t(`删除共享凭据“${item.name}”？仍被服务器或跳板机引用时不会删除。`),
+      confirmLabel: t("删除"),
+      danger: true,
+      onConfirm: async () => {
+        setError(null);
+        try {
+          await api.credentialDelete(item.credentialId);
+          await refresh({ showLoading: false });
+        } catch (cause) {
+          setError(cause?.message ?? String(cause));
+        }
+      }
+    });
   };
 
   const groupedProfiles = new Map(groups.map((group) => [group.groupId, []]));
@@ -371,6 +440,9 @@ export function SshResources({ api, credentials, pluginManager, openPluginManage
   const unmatchedKnownHosts = knownHosts.filter((h) => !matchedHostKeys.has(`${h.host}:${h.port}`));
 
   const toggleGroup = (key) => {
+    // During search every matching group is forced open; ignore clicks so
+    // temporary search visibility does not overwrite persisted preferences.
+    if (query) return;
     setExpandedGroups((current) => {
       const next = new Set(current);
       if (next.has(key)) next.delete(key);
@@ -379,29 +451,32 @@ export function SshResources({ api, credentials, pluginManager, openPluginManage
     });
   };
 
-  const renderProfiles = (items) => items.length === 0 ? null : <div style={styles.list}>{items.map((profile) => (
-    <div key={profile.profileId} style={styles.card}>
-      <div style={styles.cardMain}>
-        <div style={styles.cardTitle}>{profile.name}{profile.connected && <span style={styles.connected}>{t("已连接")}</span>}</div>
-        <div style={styles.address}>{profile.username}@{profile.host}:{profile.port}</div>
-        {profile.defaultProjectPath && <div style={styles.meta}>{t(`项目：${profile.defaultProjectPath}`)}</div>}
+  const renderProfiles = (items) => items.length === 0 ? null : <div style={styles.list}>{items.map((profile) => {
+    const kh = knownByHost.get(`${profile.host}:${profile.port}`);
+    return (
+      <div key={profile.profileId} className="dsh-ssh-ops-server-row" style={styles.card}>
+        <div style={styles.cardMain}>
+          <div style={styles.cardTitle}>
+            <span>{profile.name}</span>
+            <button type="button" disabled={!kh} onClick={() => kh && setHostKeyPopup(kh)} title={kh ? t(`已信任主机指纹（${kh.algorithm}）· 点击查看/复制/忘记`) : t("尚未信任该主机指纹")} aria-label={kh ? t(`查看 ${profile.host}:${profile.port} 的主机指纹`) : t("尚未信任主机指纹")} className="dsh-ssh-ops-row-btn" style={styles.shieldInline}><ShieldIcon trusted={!!kh} /></button>
+            {profile.connected && <span style={styles.connected}><span style={styles.groupOnlineDot} />{t("已连接")}</span>}
+          </div>
+          <div style={styles.address}>
+            <span>{profile.username}@{profile.host}:{profile.port}</span>
+            {profile.defaultProjectPath && <span style={styles.meta}>· {t(`项目：${profile.defaultProjectPath}`)}</span>}
+          </div>
+        </div>
+        <div style={styles.cardActions}>
+          {typeof api.profileDiagnose === "function" && <button type="button" onClick={() => setDiagnosisProfile(profile)} className="dsh-ssh-ops-row-btn dsh-ssh-ops-row-subtle" style={styles.actionTextButton}>{t("测试连接")}</button>}
+          {profile.connected && <button type="button" onClick={() => disconnectProfile(profile)} title={t("断开连接")} aria-label={t(`断开 ${profile.name}`)} className="dsh-ssh-ops-row-btn" style={styles.actionTextButton}>{t("断开")}</button>}
+          <button type="button" disabled={connecting === profile.profileId || !profile.credentialConfigured} onClick={() => connect(profile)} title={connecting === profile.profileId ? t("连接中") : profile.defaultProjectPath ? t(`进入项目 ${profile.defaultProjectPath}`) : t("连接并打开终端")} aria-label={profile.defaultProjectPath ? t(`进入 ${profile.name} 的项目目录`) : t(`连接 ${profile.name}`)} className="dsh-ssh-ops-connect-btn" style={{ ...styles.actionTextButton, ...styles.actionTextPrimary }}>{connecting === profile.profileId ? t("连接中") : profile.defaultProjectPath ? t("进入项目") : t("连接")}</button>
+          {connecting === profile.profileId && <button type="button" onClick={() => cancelConnect(profile)} title={t("取消连接")} aria-label={t(`取消连接 ${profile.name}`)} className="dsh-ssh-ops-row-btn" style={styles.iconButton}><ActionIcon kind="disconnect" /></button>}
+          <button type="button" onClick={() => setEditor({ mode: "edit", profile })} title={t("编辑服务器")} aria-label={t(`编辑 ${profile.name}`)} className="dsh-ssh-ops-row-btn dsh-ssh-ops-row-subtle" style={styles.iconButton}><ActionIcon kind="edit" /></button>
+          <button type="button" onClick={() => remove(profile)} title={t("删除服务器")} aria-label={t(`删除 ${profile.name}`)} className="dsh-ssh-ops-row-btn dsh-ssh-ops-row-subtle dsh-ssh-ops-row-danger" style={{ ...styles.iconButton, ...styles.iconDanger }}><ActionIcon kind="delete" /></button>
+        </div>
       </div>
-      <div style={styles.cardActions}>
-        {(() => {
-          const kh = knownByHost.get(`${profile.host}:${profile.port}`);
-          return (
-            <button type="button" disabled={!kh} onClick={() => kh && setHostKeyPopup(kh)} title={kh ? t(`已信任主机指纹（${kh.algorithm}）· 点击查看/复制/忘记`) : t("尚未信任该主机指纹")} aria-label={kh ? t(`查看 ${profile.host}:${profile.port} 的主机指纹`) : t("尚未信任主机指纹")} style={styles.iconButton}><ShieldIcon trusted={!!kh} /></button>
-          );
-        })()}
-        {typeof api.profileDiagnose === "function" && <button type="button" onClick={() => setDiagnosisProfile(profile)} style={styles.actionTextButton}>{t("测试连接")}</button>}
-        {profile.connected && <button type="button" onClick={() => disconnectProfile(profile)} title={t("断开连接")} aria-label={t(`断开 ${profile.name}`)} style={styles.actionTextButton}>{t("断开")}</button>}
-        <button type="button" disabled={connecting === profile.profileId || !profile.credentialConfigured} onClick={() => connect(profile)} title={connecting === profile.profileId ? t("连接中") : profile.defaultProjectPath ? t(`进入项目 ${profile.defaultProjectPath}`) : t("连接并打开终端")} aria-label={profile.defaultProjectPath ? t(`进入 ${profile.name} 的项目目录`) : t(`连接 ${profile.name}`)} style={{ ...styles.actionTextButton, ...styles.actionTextPrimary }}>{connecting === profile.profileId ? t("连接中") : profile.defaultProjectPath ? t("进入项目") : t("连接")}</button>
-        {connecting === profile.profileId && <button type="button" onClick={() => cancelConnect(profile)} title={t("取消连接")} aria-label={t(`取消连接 ${profile.name}`)} style={styles.iconButton}><ActionIcon kind="disconnect" /></button>}
-        <button type="button" onClick={() => setEditor({ mode: "edit", profile })} title={t("编辑服务器")} aria-label={t(`编辑 ${profile.name}`)} style={styles.iconButton}><ActionIcon kind="edit" /></button>
-        <button type="button" onClick={() => remove(profile)} title={t("删除服务器")} aria-label={t(`删除 ${profile.name}`)} style={{ ...styles.iconButton, ...styles.iconDanger }}><ActionIcon kind="delete" /></button>
-      </div>
-    </div>
-  ))}</div>;
+    );
+  })}</div>;
 
   return (
     <div style={styles.page}>
@@ -569,38 +644,66 @@ export function SshResources({ api, credentials, pluginManager, openPluginManage
           </div>
           {profiles.length > 0 && <input type="search" value={resourceQuery} onChange={(event) => setResourceQuery(event.target.value)}
             aria-label={t("搜索服务器")} placeholder={t("按名称、地址或分组搜索服务器")} style={styles.input} />}
-          <details style={styles.groupManager}>
-            <summary style={styles.groupManagerHeading}>{t("管理分组")}</summary>
-            <form style={styles.groupCreate} onSubmit={(event) => { event.preventDefault(); if (!creatingGroup) void createGroup(); }}>
-              <input value={newGroupName} onChange={(event) => setNewGroupName(event.target.value)} aria-label={t("分组名称")} placeholder={t("例如：生产环境")} style={{ ...styles.input, flex: "1 1 160px", width: "auto", minWidth: 0, maxWidth: 340 }} />
-              <button type="submit" disabled={creatingGroup || !newGroupName.trim()} style={styles.secondary}>{creatingGroup ? t("创建中…") : t("创建")}</button>
-            </form>
-            {groups.length > 0 && <div style={styles.groupChips}>{groups.map((group) => <span key={group.groupId} style={styles.groupChip}>
-              {t(`${group.name}（${group.profileCount}）`)}
-              <button type="button" onClick={() => deleteGroup(group)} title={t(`删除分组 ${group.name}`)} aria-label={t(`删除分组 ${group.name}`)} style={styles.chipDelete}>×</button>
-            </span>)}</div>}
-          </details>
+          <div style={styles.groupControlsRow}>
+            <details style={{ ...styles.groupManager, flex: "1 1 200px" }}>
+              <summary style={styles.groupManagerHeading}>{t("管理分组")}</summary>
+              <form style={styles.groupCreate} onSubmit={(event) => { event.preventDefault(); if (!creatingGroup) void createGroup(); }}>
+                <input value={newGroupName} onChange={(event) => setNewGroupName(event.target.value)} aria-label={t("分组名称")} placeholder={t("例如：生产环境")} style={{ ...styles.input, flex: "1 1 160px", width: "auto", minWidth: 0, maxWidth: 340 }} />
+                <button type="submit" disabled={creatingGroup || !newGroupName.trim()} style={styles.secondary}>{creatingGroup ? t("创建中…") : t("创建")}</button>
+              </form>
+              {groups.length > 0 && <div style={styles.groupChips}>{groups.map((group) => <span key={group.groupId} style={styles.groupChip}>
+                {t(`${group.name}（${group.profileCount}）`)}
+                <button type="button" onClick={() => deleteGroup(group)} title={t(`删除分组 ${group.name}`)} aria-label={t(`删除分组 ${group.name}`)} style={styles.chipDelete}>×</button>
+              </span>)}</div>}
+            </details>
+            {groups.length > 0 && !query && (() => {
+              const allKeys = [...groups.map((g) => `group:${g.groupId}`), ...(ungrouped.length > 0 ? ["ungrouped"] : [])];
+              const allExpanded = allKeys.length > 0 && allKeys.every((k) => expandedGroups.has(k));
+              return (
+                <button
+                  type="button"
+                  className="dsh-ssh-ops-row-btn"
+                  style={styles.groupExpandAll}
+                  onClick={() => setExpandedGroups(allExpanded ? new Set() : new Set(allKeys))}
+                >
+                  {allExpanded ? t("全部收起") : t("全部展开")}
+                </button>
+              );
+            })()}
+          </div>
           {loading ? <div style={styles.empty}>{t("加载 SSH 资源中…")}</div> : profiles.length === 0 ? <div style={styles.empty}>{t("还没有保存的服务器。新增后可一键连接并打开右侧终端。")}</div> : query && visibleProfiles === 0 ? <div style={styles.empty}>{t("没有匹配的服务器。")}</div> : <div style={styles.groupedList}>{groups.map((group) => {
             const key = `group:${group.groupId}`;
             const collapsed = !query && !expandedGroups.has(key);
             const items = groupedProfiles.get(group.groupId) ?? [];
             if (query && !items.length) return null;
+            const onlineCount = items.filter((item) => item.connected).length;
             return <section key={group.groupId} style={styles.groupSection}>
               <button type="button" onClick={() => toggleGroup(key)} aria-expanded={!collapsed} className="dsh-ssh-ops-group-heading" style={styles.groupHeadingButton}>
-                <span style={styles.groupHeading}>{collapsed ? "▸" : "▾"} {group.name} <span style={styles.groupCount}>{t(`（${items.length}）`)}</span></span>
+                <span style={styles.groupHeading}>
+                  <GroupChevron expanded={!collapsed} />
+                  <span>{group.name}</span>
+                  {onlineCount > 0 && <span style={styles.groupOnline}><span style={styles.groupOnlineDot} />{onlineCount}</span>}
+                </span>
+                <span style={styles.groupCount}>{items.length}</span>
               </button>
               {!collapsed && (renderProfiles(items) || <div style={styles.groupEmpty}>{t("这个分组还没有服务器。")}</div>)}
             </section>;
-          })}{ungrouped.length > 0 && (() => {
+          })}{ungrouped.length > 0 && (groups.length === 0 ? renderProfiles(ungrouped) : (() => {
             const key = "ungrouped";
             const collapsed = !query && !expandedGroups.has(key);
+            const onlineCount = ungrouped.filter((item) => item.connected).length;
             return <section style={styles.groupSection}>
               <button type="button" onClick={() => toggleGroup(key)} aria-expanded={!collapsed} className="dsh-ssh-ops-group-heading" style={styles.groupHeadingButton}>
-                <span style={styles.groupHeading}>{t(`${collapsed ? "▸" : "▾"} 未分组`)}<span style={styles.groupCount}>{t(`（${ungrouped.length}）`)}</span></span>
+                <span style={styles.groupHeading}>
+                  <GroupChevron expanded={!collapsed} />
+                  <span>{t("未分组")}</span>
+                  {onlineCount > 0 && <span style={styles.groupOnline}><span style={styles.groupOnlineDot} />{onlineCount}</span>}
+                </span>
+                <span style={styles.groupCount}>{ungrouped.length}</span>
               </button>
               {!collapsed && renderProfiles(ungrouped)}
             </section>;
-          })()}</div>}
+          })())}</div>}
         </section>
         {unmatchedKnownHosts.length > 0 && (
           <section style={styles.groupPanel}>
@@ -636,10 +739,102 @@ export function SshResources({ api, credentials, pluginManager, openPluginManage
       {backupMode === "choose" && <ImportSourceDialog onSelect={setBackupMode} onClose={() => setBackupMode(null)} />}
       {backupMode === "ssh-config" && <OpenSshImportDialog api={api} groups={groups} profiles={profiles} onClose={() => setBackupMode(null)} onImported={() => refresh({ showLoading: false })} />}
       {(backupMode === "import" || backupMode === "export") && <ResourceBackupDialog mode={backupMode} api={api} onClose={() => setBackupMode(null)} onImported={() => refresh({ showLoading: false })} />}
+      {pendingConfirm && (
+        <ConfirmActionDialog
+          title={pendingConfirm.title}
+          message={pendingConfirm.message}
+          confirmLabel={pendingConfirm.confirmLabel}
+          danger={pendingConfirm.danger}
+          onCancel={closeConfirm}
+          onConfirm={async () => {
+            const action = pendingConfirm.onConfirm;
+            closeConfirm();
+            await action();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function GroupChevron({ expanded }) {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      style={{
+        flexShrink: 0,
+        opacity: 0.72,
+        transform: expanded ? "rotate(90deg)" : "rotate(0deg)",
+        transition: "transform .14s ease, opacity .14s ease"
+      }}
+    >
+      <path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function ConfirmActionDialog({ title, message, confirmLabel, danger, onCancel, onConfirm }) {
+  const titleId = useId();
+  const bodyId = useId();
+  const cancelRef = useRef(null);
+  const confirmRef = useRef(null);
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel();
+      } else if (event.key === "Tab") {
+        const first = cancelRef.current;
+        const last = confirmRef.current;
+        if (!first || !last) return;
+        if (event.shiftKey && globalThis.document?.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && globalThis.document?.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    globalThis.document?.addEventListener("keydown", onKeyDown, true);
+    return () => globalThis.document?.removeEventListener("keydown", onKeyDown, true);
+  }, [onCancel]);
+
+  return (
+    <div style={styles.backdrop} onClick={onCancel}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={bodyId}
+        className="dsh-ssh-ops-resource-modal"
+        onClick={(event) => event.stopPropagation()}
+        style={styles.dialog}
+      >
+        <div id={titleId} style={styles.dialogTitle}>{title}</div>
+        <p id={bodyId} style={styles.updateBody}>{message}</p>
+        <div style={styles.actions}>
+          <button ref={cancelRef} type="button" autoFocus onClick={onCancel} style={styles.secondary}>{t("取消")}</button>
+          <button
+            ref={confirmRef}
+            type="button"
+            onClick={() => void onConfirm()}
+            style={{ ...styles.primary, ...(danger ? { background: "#d9534f", color: "#fff" } : {}) }}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
 
 function ResourceFormTheme() {
-  return <style>{`.dsh-ssh-ops-resource-modal input::placeholder, .dsh-ssh-ops-resource-modal textarea::placeholder { color: var(--dsw-alias-label-tertiary, #8b93a1); opacity: 1; } .dsh-ssh-ops-resource-modal input:focus-visible, .dsh-ssh-ops-resource-modal select:focus-visible, .dsh-ssh-ops-resource-modal textarea:focus-visible { outline: 2px solid var(--dsw-alias-button-primary-fill, #2d6cdf); outline-offset: 1px; border-color: var(--dsw-alias-button-primary-fill, #2d6cdf); } .dsh-ssh-ops-segment { transition: color .18s ease; } .dsh-ssh-ops-segment:hover:not([aria-selected="true"]) { background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.12)); } .dsh-ssh-ops-segment:focus-visible { outline: 2px solid var(--dsw-alias-button-primary-fill, #2d6cdf); outline-offset: 1px; } @media (prefers-reduced-motion: reduce) { .dsh-ssh-ops-segmented-thumb, .dsh-ssh-ops-segment { transition: none; } } .dsh-ssh-ops-version { margin-left: 2px; color: var(--dsw-alias-label-tertiary, #a0a0a0); font-family: inherit; font-size: 12px; font-weight: 500; line-height: 18px; letter-spacing: 0; white-space: nowrap; vertical-align: baseline; } .dsh-ssh-ops-ubtn { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: var(--dsw-radius-sm, 6px); cursor: pointer; font-size: 12px; line-height: 18px; height: 28px; padding: 0 10px; color: var(--dsw-alias-label-primary, inherit); background: transparent; text-decoration: none; font-family: inherit; } .dsh-ssh-ops-ubtn:disabled { cursor: not-allowed; opacity: .4; } .dsh-ssh-ops-ubtn.outline { border: .5px solid var(--dsw-alias-border-l3, rgba(127,127,127,.55)); background: transparent; } .dsh-ssh-ops-ubtn.outline:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); } .dsh-ssh-ops-ubtn.primary { background: var(--dsw-alias-button-primary-fill, #2d6cdf); color: var(--dsw-alias-label-primary-foreground, #fff); } .dsh-ssh-ops-ubtn.primary:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover, #255cba); } .dsh-ssh-ops-ubtn .dsh-ssh-ops-ubtn-icon { display: inline-flex; width: 16px; height: 16px; align-items: center; justify-content: center; } .dsh-ssh-ops-ubtn .dsh-ssh-ops-ubtn-icon svg { display: block; width: 16px; height: 16px; } .dsh-ssh-ops-group-heading:hover { background: rgba(127,127,127,.10) !important; }`}</style>;
+  return <style>{`.dsh-ssh-ops-resource-modal input::placeholder, .dsh-ssh-ops-resource-modal textarea::placeholder { color: var(--dsw-alias-label-tertiary, #8b93a1); opacity: 1; } .dsh-ssh-ops-resource-modal input:focus-visible, .dsh-ssh-ops-resource-modal select:focus-visible, .dsh-ssh-ops-resource-modal textarea:focus-visible { outline: 2px solid var(--dsw-alias-button-primary-fill, #2d6cdf); outline-offset: 1px; border-color: var(--dsw-alias-button-primary-fill, #2d6cdf); } .dsh-ssh-ops-segment { transition: color .18s ease; } .dsh-ssh-ops-segment:hover:not([aria-selected="true"]) { background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.12)); } .dsh-ssh-ops-segment:focus-visible { outline: 2px solid var(--dsw-alias-button-primary-fill, #2d6cdf); outline-offset: 1px; } @media (prefers-reduced-motion: reduce) { .dsh-ssh-ops-segmented-thumb, .dsh-ssh-ops-segment { transition: none; } } .dsh-ssh-ops-version { margin-left: 2px; color: var(--dsw-alias-label-tertiary, #a0a0a0); font-family: inherit; font-size: 12px; font-weight: 500; line-height: 18px; letter-spacing: 0; white-space: nowrap; vertical-align: baseline; } .dsh-ssh-ops-ubtn { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: var(--dsw-radius-sm, 6px); cursor: pointer; font-size: 12px; line-height: 18px; height: 28px; padding: 0 10px; color: var(--dsw-alias-label-primary, inherit); background: transparent; text-decoration: none; font-family: inherit; } .dsh-ssh-ops-ubtn:disabled { cursor: not-allowed; opacity: .4; } .dsh-ssh-ops-ubtn.outline { border: .5px solid var(--dsw-alias-border-l3, rgba(127,127,127,.55)); background: transparent; } .dsh-ssh-ops-ubtn.outline:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); } .dsh-ssh-ops-ubtn.primary { background: var(--dsw-alias-button-primary-fill, #2d6cdf); color: var(--dsw-alias-label-primary-foreground, #fff); } .dsh-ssh-ops-ubtn.primary:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover, #255cba); } .dsh-ssh-ops-ubtn .dsh-ssh-ops-ubtn-icon { display: inline-flex; width: 16px; height: 16px; align-items: center; justify-content: center; } .dsh-ssh-ops-ubtn .dsh-ssh-ops-ubtn-icon svg { display: block; width: 16px; height: 16px; } .dsh-ssh-ops-group-heading:hover { background: rgba(127,127,127,.055) !important; } .dsh-ssh-ops-server-row:last-child { border-bottom-color: transparent !important; } .dsh-ssh-ops-server-row:hover { background: rgba(127,127,127,.055) !important; } .dsh-ssh-ops-row-subtle { opacity: 0.34; transition: opacity .14s ease, background .14s ease, color .14s ease; } .dsh-ssh-ops-server-row:hover .dsh-ssh-ops-row-subtle, .dsh-ssh-ops-server-row:focus-within .dsh-ssh-ops-row-subtle, .dsh-ssh-ops-row-subtle:focus-visible { opacity: 0.92; } .dsh-ssh-ops-row-btn:hover:not(:disabled) { background: rgba(127,127,127,.11) !important; opacity: 1 !important; } .dsh-ssh-ops-row-danger:hover:not(:disabled) { background: rgba(214,82,82,.12) !important; color: #d64541 !important; opacity: 1 !important; } .dsh-ssh-ops-connect-btn:hover:not(:disabled) { background: var(--dsw-alias-button-primary-fill, #2d6cdf) !important; border-color: var(--dsw-alias-button-primary-fill, #2d6cdf) !important; color: var(--dsw-alias-label-primary-foreground, #fff) !important; }`}</style>;
 }

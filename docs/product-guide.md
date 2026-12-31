@@ -6,7 +6,7 @@
 
 > 在 DSH 主对话里指挥服务器干活，右侧始终留着一台真实交互终端——外加文件管理、端口转发、数据库操作与多机批量执行，全部在一个插件里。
 
-**版本 0.4.20** · MIT 协议 · [GitHub 仓库](https://github.com/caoyiwei850/dsh-ssh-ops) · [Releases](https://github.com/caoyiwei850/dsh-ssh-ops/releases)
+**版本 0.4.21** · MIT 协议 · [GitHub 仓库](https://github.com/caoyiwei850/dsh-ssh-ops) · [Releases](https://github.com/caoyiwei850/dsh-ssh-ops/releases)
 
 ---
 
@@ -47,7 +47,7 @@
 | **日志** | 终端会话录制：预览、搜索、下载、删除 | `ssh_session_log_*`（3 个） |
 | **快捷命令** | 搜索常用命令或保存自定义命令，点击填入终端 | 无（人工选择） |
 
-服务器栏右侧的调色盘按钮打开「终端外观」。默认跟随 DSH 并关闭语义高亮，也可固定深色／浅色。主题背景与文字沿用 DSH 终端皮肤；背景可按主题自定义，并自动选择可读前景色。
+服务器栏右侧的调色盘按钮打开「终端外观」。默认跟随 DSH 并开启语义高亮（可按需关闭），也可固定深色／浅色。主题背景与文字沿用 DSH 终端皮肤；背景可按主题自定义，并自动选择可读前景色。
 
 配色方案支持条目启停、颜色与正则标签编辑、大小写匹配，以及拖动或 Alt+↑/↓ 排序；预览可直接输入并实时着色。关闭高亮后配色控件置灰、配置保留，预览仍可编辑但显示为纯文本。恢复当前主题默认方案需确认，JSON 备份包含该主题的背景与配色条目，另一主题不受影响。弹窗在笔记本或窄窗口内适配，列表独立滚动；高度较小时整窗滚动。
 
@@ -69,7 +69,7 @@
 **GitHub 渠道（推荐）**：
 
 ```bash
-dsh plugin --profile web add github:caoyiwei850/dsh-ssh-ops#v0.4.20
+dsh plugin --profile web add github:caoyiwei850/dsh-ssh-ops#v0.4.21
 ```
 
 装的是源码，安装期自动构建。注意 pnpm ≥ 10 默认拦截依赖构建脚本——若重启后 SSH 标签没出现，进 `node_modules/dsh-ssh-ops/` 手动执行 `npm install && npm run build` 后再重启（详见 [INSTALL.md](../INSTALL.md)）。
@@ -287,4 +287,4 @@ AI 会把命令下发到当前连接的服务器，**命令和回显实时出现
 
 ---
 
-*文档对应版本 v0.4.20，功能细节以 [README](../README.md) 与 [CHANGELOG](../CHANGELOG.md) 为准。*
+*文档对应版本 v0.4.21，功能细节以 [README](../README.md) 与 [CHANGELOG](../CHANGELOG.md) 为准。*

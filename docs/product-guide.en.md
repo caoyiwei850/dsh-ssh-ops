@@ -6,7 +6,7 @@
 
 > Drive your servers from the DSH main conversation while keeping a real interactive terminal on the right — plus file management, port forwarding, database access, and multi-server batch execution, all in one plugin.
 
-**Version 0.4.20** · MIT License · [GitHub repository](https://github.com/caoyiwei850/dsh-ssh-ops) · [Releases](https://github.com/caoyiwei850/dsh-ssh-ops/releases)
+**Version 0.4.21** · MIT License · [GitHub repository](https://github.com/caoyiwei850/dsh-ssh-ops) · [Releases](https://github.com/caoyiwei850/dsh-ssh-ops/releases)
 
 ---
 
@@ -47,7 +47,7 @@ Once installed, the right sidebar gains an **SSH tab** containing six sub-tabs:
 | **Logs** | Terminal session recording: preview, search, download, delete | `ssh_session_log_*` (3 tools) |
 | **Quick commands** | Search common commands or save custom ones; click to fill the terminal | None (operator selection) |
 
-The palette button on the server bar opens Terminal appearance. New preferences follow DSH with semantic highlighting off; fixed dark/light themes are also available. Background and text defaults use DSH's terminal skin. Each theme can have a custom background, with a readable foreground selected automatically.
+The palette button on the server bar opens Terminal appearance. New preferences follow DSH with semantic highlighting on (can be toggled off); fixed dark/light themes are also available. Background and text defaults use DSH's terminal skin. Each theme can have a custom background, with a readable foreground selected automatically.
 
 The color scheme supports entry switches, colors, regex tags, case sensitivity, and drag or Alt+↑/↓ ordering. Type directly in the live preview. Turning highlighting off dims the scheme controls and preserves saved settings; the preview stays editable as plain text. Resetting the current theme asks for confirmation, and JSON backup includes its background and scheme entries without changing the other theme. The dialog fits laptop and narrow windows with a scrolling list; shorter windows scroll the whole dialog.
 
@@ -69,7 +69,7 @@ The AI in the main conversation gains **40 tools** in total (see the appendix fo
 **GitHub channel (recommended)**:
 
 ```bash
-dsh plugin --profile web add github:caoyiwei850/dsh-ssh-ops#v0.4.20
+dsh plugin --profile web add github:caoyiwei850/dsh-ssh-ops#v0.4.21
 ```
 
 This installs source and builds automatically during install. Note that pnpm ≥ 10 blocks build scripts of dependencies by default — if the SSH tab does not appear after a restart, go into `node_modules/dsh-ssh-ops/`, run `npm install && npm run build`, and restart (see [INSTALL.md](../INSTALL.md) for details).
@@ -287,4 +287,4 @@ Omitting `connection_id` / `db_connection_id` targets the currently active conne
 
 ---
 
-*This document matches v0.4.20; for the fine detail consult the [README](../README.en.md) and the [CHANGELOG](../CHANGELOG.md).*
+*This document matches v0.4.21; for the fine detail consult the [README](../README.en.md) and the [CHANGELOG](../CHANGELOG.md).*

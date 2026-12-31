@@ -35,12 +35,12 @@ test("stable snapshots, multiple subscribers, other-window updates and clear", (
   f.dispatch(JSON.stringify({ highlightEnabled: false, theme: "dark" }));
   assert.deepEqual(store.getSnapshot(), { highlightEnabled: false, theme: "dark" });
   assert.equal(updates, 4);
-  f.dispatch(null, null); assert.deepEqual(store.getSnapshot(), { highlightEnabled: false, theme: "system" });
+  f.dispatch(null, null); assert.deepEqual(store.getSnapshot(), { highlightEnabled: true, theme: "system" });
   a(); b(); assert.equal(f.listeners.size, 0);
 });
 test("invalid stored settings degrade safely and blocked storage stays usable", () => {
   for (const value of ["{broken", 'null', '{"theme":"unknown","highlightEnabled":true}']) {
-    assert.deepEqual(createDisplaySettings(fixture({ [KEY]: value })).getSnapshot(), { highlightEnabled: false, theme: "system" });
+    assert.deepEqual(createDisplaySettings(fixture({ [KEY]: value })).getSnapshot(), { highlightEnabled: true, theme: "system" });
   }
   const store = createDisplaySettings({ storage: { getItem() { throw Error('blocked'); }, setItem() { throw Error('blocked'); } }, eventTarget: {} });
   const stop = store.subscribe(() => {});
@@ -54,7 +54,7 @@ test("resubscribing observes storage deletion and keeps unsaved changes after qu
   store.subscribe(() => {})();
   f.storage.removeItem(KEY);
   const stop = store.subscribe(() => {});
-  assert.deepEqual(store.getSnapshot(), { theme: "system", highlightEnabled: false });
+  assert.deepEqual(store.getSnapshot(), { theme: "system", highlightEnabled: true });
   stop();
 
   f.storage.setItem(KEY, JSON.stringify({ theme: "dark", highlightEnabled: true }));
@@ -215,10 +215,20 @@ test("rule add/edit/reorder/toggle/delete update every live terminal and preserv
   }
 });
 
-test("default highlighting is off, with explicit and legacy opt-ins preserved", () => {
-  assert.deepEqual(createDisplaySettings(fixture()).getSnapshot(), { theme: "system", highlightEnabled: false });
-  assert.equal(createDisplaySettings(fixture({ "dsh-ssh-ops.private-output-highlight.enabled": "true" })).getSnapshot().highlightEnabled, true);
-  assert.equal(createDisplaySettings(fixture({ [KEY]: JSON.stringify({ theme: "light", highlightEnabled: true }) })).getSnapshot().highlightEnabled, true);
+test("default highlighting is on, with explicit and legacy opt-outs preserved", () => {
+  assert.deepEqual(createDisplaySettings(fixture()).getSnapshot(), { theme: "system", highlightEnabled: true });
+  assert.equal(createDisplaySettings(fixture({ "dsh-ssh-ops.private-output-highlight.enabled": "false" })).getSnapshot().highlightEnabled, false);
+  assert.equal(createDisplaySettings(fixture({ [KEY]: JSON.stringify({ theme: "light", highlightEnabled: false }) })).getSnapshot().highlightEnabled, false);
+  // Deleting the v1 key from another window must still honor a legacy opt-out.
+  const f = fixture({
+    "dsh-ssh-ops.private-output-highlight.enabled": "false",
+    [KEY]: JSON.stringify({ theme: "dark", highlightEnabled: false })
+  });
+  const store = createDisplaySettings(f);
+  const stop = store.subscribe(() => {});
+  f.dispatch(null);
+  assert.deepEqual(store.getSnapshot(), { theme: "system", highlightEnabled: false });
+  stop();
 });
 
 test("theme schemes persist, synchronize and reset independently, preserving migrated settings", async () => {

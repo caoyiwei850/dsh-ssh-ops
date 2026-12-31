@@ -44,6 +44,9 @@ const terminalPool = createTerminalPool({
       // Some remote commands produce LF-only text. Treat it as a normal
       // terminal newline so rows do not continue at the previous column.
       convertEol: true,
+      // Keep right-click available for paste on macOS instead of letting
+      // xterm create a word selection before our contextmenu listener runs.
+      rightClickSelectsWord: false,
       theme: terminalTheme(getDisplaySettings().theme, getDisplaySettings().backgrounds)
     });
     const fit = new FitAddon();
@@ -171,6 +174,30 @@ export function XtermView({ api, sessionId, connectionId }) {
       if (step !== 0) applyTerminalFontSize(terminalFontSize + step);
     };
     container.addEventListener("wheel", onWheel, { capture: true, passive: false });
+
+    // Right-click paste when nothing is selected: complements native menus
+    // on macOS and makes right-click paste work on Windows/Linux webviews.
+    const onContextMenu = (event) => {
+      if (!alive || terminalPool.get(sessionId)?.closed || term.hasSelection()) return;
+      let pending;
+      try {
+        const clipboard = globalThis.navigator?.clipboard;
+        if (typeof clipboard?.readText !== "function") return;
+        pending = clipboard.readText();
+      } catch {
+        return;
+      }
+      if (!pending || typeof pending.then !== "function") return;
+      event.preventDefault();
+      pending.then((text) => {
+        const current = terminalPool.get(sessionId);
+        if (!alive || current?.closed || (entry.pooled && current?.term !== term) || term.hasSelection() || !text) return;
+        if (!container.isConnected || !container.getClientRects().length) return;
+        term.paste(text);
+        container.querySelector("textarea")?.focus?.();
+      }).catch(() => {});
+    };
+    container.addEventListener("contextmenu", onContextMenu);
 
     // Copy-on-select, terminal-emulator style. Selection changes fire
     // continuously during a drag, so settle briefly before copying; a cleared
@@ -314,6 +341,7 @@ export function XtermView({ api, sessionId, connectionId }) {
       cancelAnimationFrame(raf);
       container.removeEventListener("keydown", onKeyDown, true);
       container.removeEventListener("wheel", onWheel, true);
+      container.removeEventListener("contextmenu", onContextMenu);
       terminalFontSizeListeners.delete(fitNow);
       if (copyTimer !== null) clearTimeout(copyTimer);
       selectionSubscription.dispose();
