@@ -68,11 +68,13 @@ test("successful reconnect wakes waiters; timed-out waiters are removed", async 
   assert.equal(conn.reconnectWaiters.length, 0);
 });
 
-test("SSH client is read from the CommonJS default export", () => {
+test("SSH client is loaded through CommonJS require, not a static ESM import", () => {
   assert.equal(typeof ssh2.Client, "function");
   const source = readHostServiceSource();
-  assert.match(source, /import ssh2 from ["']ssh2["']/);
-  assert.doesNotMatch(source, /import\s*\{\s*Client\s*\}\s*from\s*["']ssh2["']/);
+  // Static ESM imports of ssh2 re-enter Node's ESM->CJS preparse cache, which
+  // DSH's hot-reload eviction cannot fully clear (see ssh2-client-cache.mjs).
+  assert.doesNotMatch(source, /^\s*import\s+(?:[^'"]*\bfrom\s+)?["']ssh2["']/m);
+  assert.match(source, /\brequire\("ssh2"\)/);
 });
 
 test("transport loss finalizes the terminal log and delivers the reason to reattached streams", async () => {

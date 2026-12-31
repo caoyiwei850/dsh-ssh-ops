@@ -2,7 +2,43 @@
  * Shared constants and small pure helpers of the SshOpsService host half.
  * Split out of src/index.js so every method module can import them.
  */
-import ssh2 from "ssh2";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+/**
+ * Load ssh2 through CommonJS instead of a static ESM import.
+ *
+ * DSH hot-reloads plugins by evicting their ESM/CJS cache entries and
+ * re-importing them. On Node 24, the ESM->CJS translator statically preparses
+ * ssh2's index.js and leaves an unloaded placeholder for lib/client.js in
+ * require.cache; the eviction cannot clear the CJS loader's private resolve
+ * cache, so `require('./client.js')` returns an empty circular-require proxy
+ * instead of the real module and `new Client()` throws "Client is not a
+ * constructor". A direct CJS require avoids that ESM preparse path; if an
+ * earlier ESM import already poisoned the cache, drop ssh2's entries and
+ * require it once more.
+ */
+function loadSsh2() {
+  const pick = (mod) => (mod && typeof mod.Client === "function"
+    ? mod
+    : mod && mod.default && typeof mod.default.Client === "function"
+      ? mod.default
+      : null);
+  let mod = pick(require("ssh2"));
+  if (mod === null) {
+    for (const key of Object.keys(require.cache)) {
+      if (key.replace(/\\/g, "/").includes("/node_modules/ssh2/")) delete require.cache[key];
+    }
+    mod = pick(require("ssh2"));
+  }
+  if (mod === null) {
+    throw new Error("dsh-ssh-ops: unable to load the ssh2 Client constructor");
+  }
+  return mod;
+}
+
+const ssh2 = loadSsh2();
 
 export const MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 // Limit cold replay on the shared WebSocket. Warm views resume by journal offset.
